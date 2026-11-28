@@ -661,6 +661,20 @@ protected:
             }
             if (ImGui::MenuItem("Play"))
                 Play();
+            if (ImGui::BeginMenu("Render"))
+            {
+                if (ImGui::MenuItem("SSAO", nullptr, &m_SsaoEnabled))
+                    m_Rt.SetSsaoEnabled(m_SsaoEnabled);
+                if (ImGui::MenuItem("Shadow Denoise", nullptr, &m_ShadowDenoiseEnabled))
+                    m_Rt.SetShadowDenoiseEnabled(m_ShadowDenoiseEnabled);
+                if (ImGui::MenuItem("Bloom", nullptr, &m_BloomEnabled))
+                    m_Rt.SetBloomEnabled(m_BloomEnabled);
+                if (ImGui::MenuItem("Tone Mapping", nullptr, &m_ToneMappingEnabled))
+                    m_Rt.SetToneMappingEnabled(m_ToneMappingEnabled);
+                if (ImGui::MenuItem("CMAA2 (AA)", nullptr, &m_Cmaa2Enabled))
+                    m_Rt.SetCmaa2Enabled(m_Cmaa2Enabled);
+                ImGui::EndMenu();
+            }
             ImGui::TextDisabled("|  %s  |  %zu prims", m_Stage.GetName().c_str(), m_Stage.GetPrimCount());
             ImGui::EndMainMenuBar();
         }
@@ -1187,6 +1201,11 @@ private:
     float m_TitleTimer = 0.f;
     char m_ConsoleInput[256] = {};
     std::set<entt::entity> m_Hidden;
+    bool m_SsaoEnabled = true;
+    bool m_BloomEnabled = true;
+    bool m_ToneMappingEnabled = true;
+    bool m_ShadowDenoiseEnabled = true;
+    bool m_Cmaa2Enabled = true;
     float m_PadAxes[6] = {};
     bool m_PadButtons[16] = {};
     ImVec2 m_ViewportSize = ImVec2(800, 600);

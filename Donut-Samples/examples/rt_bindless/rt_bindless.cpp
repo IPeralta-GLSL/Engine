@@ -734,6 +734,10 @@ private:
     std::unique_ptr<render::ToneMappingPass> m_ToneMappingPass;
     std::unique_ptr<Cmaa2Pass> m_Cmaa2;
     bool m_EnableCmaa2 = false;
+    bool m_EnableSsao = true;
+    bool m_EnableBloom = true;
+    bool m_EnableToneMapping = true;
+    bool m_EnableShadowDenoise = true;
     app::FirstPersonCamera m_Camera;
     engine::PlanarView m_View;
     std::shared_ptr<engine::DirectionalLight> m_SunLight;
@@ -750,6 +754,10 @@ public:
     using ApplicationBase::ApplicationBase;
 
     void SetCmaa2Enabled(bool enabled) { m_EnableCmaa2 = enabled; }
+    void SetSsaoEnabled(bool enabled) { m_EnableSsao = enabled; }
+    void SetBloomEnabled(bool enabled) { m_EnableBloom = enabled; }
+    void SetToneMappingEnabled(bool enabled) { m_EnableToneMapping = enabled; }
+    void SetShadowDenoiseEnabled(bool enabled) { m_EnableShadowDenoise = enabled; }
 
     bool m_UpdateWindowTitle = true;
 
@@ -1613,7 +1621,7 @@ public:
                 dm::div_ceil(fbinfo.height, 16));
         }
 
-        if (m_SsaoPass && m_CompositePipeline)
+        if (m_EnableSsao && m_SsaoPass && m_CompositePipeline)
         {
             CompositeConstants compositeConstants;
             compositeConstants.strength = 0.7f;
@@ -1626,7 +1634,7 @@ public:
 
             bool temporalRan = false;
 
-            if (m_TemporalPipeline && m_TemporalBindingSet[m_HistoryIndex])
+            if (m_EnableShadowDenoise && m_TemporalPipeline && m_TemporalBindingSet[m_HistoryIndex])
             {
                 denoiseConstants.stepSize = 1.0f;
                 m_CommandList->writeBuffer(m_TemporalCB, &denoiseConstants, sizeof(denoiseConstants));
@@ -1641,7 +1649,7 @@ public:
                 temporalRan = true;
             }
 
-            if (temporalRan && m_DenoisePipeline)
+            if (m_EnableShadowDenoise && temporalRan && m_DenoisePipeline)
             {
                 for (int pass = 0; pass < 4; pass++)
                 {
@@ -1663,12 +1671,12 @@ public:
             m_CommandList->dispatch(passWidth, passHeight, 1);
         }
 
-        if (m_BloomPass)
+        if (m_EnableBloom && m_BloomPass)
         {
             m_BloomPass->Render(m_CommandList, m_HdrFramebuffer, m_View, m_ColorBuffer, 8.0f, 0.15f);
         }
 
-        if (m_ToneMappingPass)
+        if (m_EnableToneMapping && m_ToneMappingPass)
         {
             render::ToneMappingParameters toneMappingParams;
             toneMappingParams.enableColorLUT = false;
