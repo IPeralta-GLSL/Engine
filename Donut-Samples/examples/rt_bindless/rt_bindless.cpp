@@ -754,6 +754,7 @@ public:
     using ApplicationBase::ApplicationBase;
 
     void SetCmaa2Enabled(bool enabled) { m_EnableCmaa2 = enabled; }
+    void SetAnimationsEnabled(bool enabled) { m_EnableAnimations = enabled; }
     void SetSsaoEnabled(bool enabled) { m_EnableSsao = enabled; }
     void SetBloomEnabled(bool enabled) { m_EnableBloom = enabled; }
     void SetToneMappingEnabled(bool enabled) { m_EnableToneMapping = enabled; }
@@ -765,6 +766,9 @@ public:
     {
         m_Camera.LookAt(pos, target);
     }
+
+    dm::float3 GetCameraPosition() const { return m_Camera.GetPosition(); }
+    dm::float3 GetCameraTarget() const { return m_Camera.GetPosition() + m_Camera.GetDir(); }
 
     void GamepadUpdate(float lx, float ly, float rx, float ry, float ud, float sp, float dt)
     {

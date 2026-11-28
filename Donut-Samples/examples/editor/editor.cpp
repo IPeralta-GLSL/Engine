@@ -326,17 +326,31 @@ public:
 
     void Play()
     {
+        if (m_Playing)
+        {
+            m_Rt.SetAnimationsEnabled(false);
+            m_Rt.SetCameraLookAt(m_PrevCamPos, m_PrevCamTarget);
+            m_Playing = false;
+            Log("Stopped");
+            return;
+        }
         SaveStage(m_StageFile);
-        std::filesystem::path binary = app::GetDirectoryWithExecutable() / "rt_bindless";
-#ifdef WIN32
-        binary += ".exe";
-#endif
-        std::string command = "\"" + binary.generic_string() + "\" \"" + m_StageFile.generic_string() + "\"";
-#ifndef WIN32
-        command += " &";
-#endif
-        std::system(command.c_str());
-        Log("Launched engine preview");
+        if (!m_RtReady)
+            return;
+        m_PrevCamPos = m_Rt.GetCameraPosition();
+        m_PrevCamTarget = m_Rt.GetCameraTarget();
+        for (ecs::Prim prim : m_Stage.GetPrims())
+        {
+            if (prim.HasAttribute<ecs::CameraAttribute>())
+            {
+                const auto& cam = prim.GetAttribute<ecs::CameraAttribute>();
+                m_Rt.SetCameraLookAt(cam.position, cam.target);
+                break;
+            }
+        }
+        m_Rt.SetAnimationsEnabled(true);
+        m_Playing = true;
+        Log("Playing in viewport");
     }
 
     void RefreshContent()
@@ -659,7 +673,7 @@ protected:
                     Play();
                 ImGui::EndMenu();
             }
-            if (ImGui::MenuItem("Play"))
+            if (ImGui::MenuItem(m_Playing ? "Stop" : "Play"))
                 Play();
             if (ImGui::BeginMenu("Render"))
             {
@@ -1201,6 +1215,9 @@ private:
     float m_TitleTimer = 0.f;
     char m_ConsoleInput[256] = {};
     std::set<entt::entity> m_Hidden;
+    bool m_Playing = false;
+    dm::float3 m_PrevCamPos = dm::float3(0.f);
+    dm::float3 m_PrevCamTarget = dm::float3(0.f);
     bool m_SsaoEnabled = true;
     bool m_BloomEnabled = true;
     bool m_ToneMappingEnabled = true;
