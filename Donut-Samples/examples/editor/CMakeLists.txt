@@ -2,6 +2,14 @@ include(../../donut/compileshaders.cmake)
 file(GLOB shaders "*.hlsl")
 file(GLOB sources "*.cpp" "*.h")
 
+include(FetchContent)
+FetchContent_Declare(IconFontCppHeaders
+    GIT_REPOSITORY https://github.com/juliettef/IconFontCppHeaders.git
+    GIT_TAG main
+)
+FetchContent_MakeAvailable(IconFontCppHeaders)
+FetchContent_GetProperties(IconFontCppHeaders)
+
 set(project editor)
 set(folder "Examples/Editor")
 
@@ -15,7 +23,7 @@ threshold_compile_shaders_all_platforms(
 
 add_executable(${project} WIN32 ${sources})
 target_link_libraries(${project} threshold_render threshold_app threshold_engine threshold_ecs imgui)
-target_include_directories(${project} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../rt_bindless)
+target_include_directories(${project} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../rt_bindless ${iconfontcppheaders_SOURCE_DIR})
 add_dependencies(${project} ${project}_shaders rt_bindless_shaders)
 set_target_properties(${project} PROPERTIES FOLDER ${folder})
 

@@ -13,6 +13,8 @@
 #include <imgui_internal.h>
 #include <GLFW/glfw3.h>
 
+#include "IconsFontAwesome6.h"
+
 #define main rt_bindless_entry_main
 #define WinMain rt_bindless_entry_winmain
 #include "../rt_bindless/rt_bindless.cpp"
@@ -22,6 +24,8 @@
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <set>
 #include <string>
 #include <vector>
@@ -283,6 +287,16 @@ public:
                 if (m_RtReady)
                     m_Rt.SetCurtainsVisible(false);
             }
+        }
+
+        static const ImWchar iconRanges[] = { ICON_MIN_FA, ICON_MAX_16_FA, 0 };
+        std::ifstream iconFontFile((m_RootDir / "media/fonts/fa-solid-900.ttf").string(), std::ios::binary);
+        if (iconFontFile)
+        {
+            std::vector<char> iconFontData((std::istreambuf_iterator<char>(iconFontFile)), std::istreambuf_iterator<char>());
+            auto iconFont = ImGui_Renderer::CreateFontFromMemory(iconFontData.data(), iconFontData.size(), 13.0f * 2.0f / 3.0f);
+            iconFont->SetMerge(true);
+            iconFont->SetGlyphRanges(iconRanges);
         }
 
         return true;
@@ -658,7 +672,7 @@ protected:
     {
         if (ImGui::BeginMainMenuBar())
         {
-            if (ImGui::BeginMenu("File"))
+            if (ImGui::BeginMenu(ICON_FA_FILE " File"))
             {
                 if (ImGui::MenuItem("Open Stage..."))
                     m_ShowOpenDialog = true;
@@ -673,9 +687,9 @@ protected:
                     Play();
                 ImGui::EndMenu();
             }
-            if (ImGui::MenuItem(m_Playing ? "Stop" : "Play"))
+            if (ImGui::MenuItem(m_Playing ? (ICON_FA_STOP " Stop") : (ICON_FA_PLAY " Play")))
                 Play();
-            if (ImGui::BeginMenu("Render"))
+            if (ImGui::BeginMenu(ICON_FA_LIGHTBULB " Render"))
             {
                 if (ImGui::MenuItem("SSAO", nullptr, &m_SsaoEnabled))
                     m_Rt.SetSsaoEnabled(m_SsaoEnabled);

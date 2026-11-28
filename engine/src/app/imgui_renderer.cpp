@@ -436,6 +436,7 @@ void RegisteredFont::CreateScaledFont(float displayScale)
 {
     ImFontConfig fontConfig;
     fontConfig.SizePixels = m_sizeAtDefaultScale * displayScale;
+    fontConfig.MergeMode = m_merge;
 
     m_imFont = nullptr;
 
@@ -445,12 +446,12 @@ void RegisteredFont::CreateScaledFont(float displayScale)
         if (m_isCompressed)
         {
             m_imFont = ImGui::GetIO().Fonts->AddFontFromMemoryCompressedTTF(
-                (void*)(m_data->data()), (int)(m_data->size()), 0.f, &fontConfig);
+                (void*)(m_data->data()), (int)(m_data->size()), 0.f, &fontConfig, m_glyphRanges);
         }
         else
         {
             m_imFont = ImGui::GetIO().Fonts->AddFontFromMemoryTTF(
-                (void*)(m_data->data()), (int)(m_data->size()), 0.f, &fontConfig);
+                (void*)(m_data->data()), (int)(m_data->size()), 0.f, &fontConfig, m_glyphRanges);
         }
     }
     else if (m_isDefault)

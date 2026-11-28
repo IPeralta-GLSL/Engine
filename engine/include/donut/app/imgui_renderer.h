@@ -79,6 +79,9 @@ namespace donut::app
 
         void CreateScaledFont(float displayScale);
         void ReleaseScaledFont();
+
+        bool m_merge = false;
+        const ImWchar* m_glyphRanges = nullptr;
     public:
         // Creates an invalid font that will not add any ImGUI fonts
         RegisteredFont()
@@ -113,6 +116,9 @@ namespace donut::app
         // or when new fonts are loaded. Do not cache the returned value between frames.
         // The returned pointer may be NULL if the font has failed to load, which is OK for ImGUI's PushFont(...)
         ImFont* GetScaledFont() { return m_imFont; }
+
+        void SetMerge(bool v) { m_merge = v; }
+        void SetGlyphRanges(const ImWchar* ranges) { m_glyphRanges = ranges; }
     };
 
     // base class to build IRenderPass-based UIs using ImGui through NVRHI
