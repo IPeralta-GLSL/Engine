@@ -47,6 +47,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <unordered_set>
 
 using namespace donut;
 using namespace donut::math;
@@ -686,8 +687,7 @@ private:
     nvrhi::BufferHandle m_SkyCB;
     nvrhi::BufferHandle m_FrameCB;
     render::SkyParameters m_SkyParams;
-    bool m_MainVisible = true;
-    bool m_CurtainsVisible = true;
+    std::unordered_set<std::string> m_HiddenModels;
     bool m_SunEnabled = true;
     bool m_SkyEnabled = true;
 
@@ -763,8 +763,15 @@ public:
         m_Camera.GamepadUpdate(lx, ly, rx, ry, ud, sp, dt);
     }
 
-    void SetMainVisible(bool v) { m_MainVisible = v; }
-    void SetCurtainsVisible(bool v) { m_CurtainsVisible = v; }
+    void SetModelVisible(const std::string& name, bool visible)
+    {
+        if (visible)
+            m_HiddenModels.erase(name);
+        else
+            m_HiddenModels.insert(name);
+    }
+    void SetMainVisible(bool v) { SetModelVisible("IntelSponza", v); }
+    void SetCurtainsVisible(bool v) { SetModelVisible("Curtains", v); }
     void SetSunEnabled(bool v) { m_SunEnabled = v; }
     void SetSkyEnabled(bool v) { m_SkyEnabled = v; }
 
@@ -1266,7 +1273,7 @@ public:
             while (topNode->GetParent() && topNode->GetParent()->GetParent())
                 topNode = topNode->GetParent();
             const std::string modelName = topNode->GetName();
-            if (modelName == "Curtains" ? !m_CurtainsVisible : !m_MainVisible)
+            if (m_HiddenModels.count(modelName))
                 continue;
             nvrhi::rt::InstanceDesc instanceDesc;
             instanceDesc.bottomLevelAS = instance->GetMesh()->accelStruct;

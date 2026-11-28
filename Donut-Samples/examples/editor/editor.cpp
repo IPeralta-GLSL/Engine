@@ -788,9 +788,8 @@ protected:
             return;
         if (prim.HasAttribute<ecs::ModelAttribute>())
         {
-            const bool isCurtains = prim.HasAttribute<ecs::NameAttribute>() && prim.GetAttribute<ecs::NameAttribute>().value == "Curtains";
-            if (isCurtains) m_Rt.SetCurtainsVisible(!hidden);
-            else m_Rt.SetMainVisible(!hidden);
+            if (prim.HasAttribute<ecs::NameAttribute>())
+                m_Rt.SetModelVisible(prim.GetAttribute<ecs::NameAttribute>().value, !hidden);
         }
         else if (prim.HasAttribute<ecs::DirectionalLightAttribute>())
             m_Rt.SetSunEnabled(!hidden);

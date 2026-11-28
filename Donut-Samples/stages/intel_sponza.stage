@@ -103,6 +103,9 @@
 		},
 		{
 			"archtype": "../archtypes/curtains.archtype"
+		},
+		{
+			"archtype": "../archtypes/ivy_growth.archtype"
 		}
 	]
 }

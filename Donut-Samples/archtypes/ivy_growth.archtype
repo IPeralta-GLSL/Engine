@@ -1,0 +1,16 @@
+{
+	"name": "IvyGrowth",
+	"attributes": {
+		"Name": {
+			"value": "IvyGrowth"
+		},
+		"Model": {
+			"path": "media/IntelSponza/pkg_b_ivy/NewSponza_IvyGrowth_glTF.gltf"
+		},
+		"Transform": {
+			"translation": [ 0.0, 0.0, 0.0 ],
+			"rotation": [ 0.0, 0.0, 0.0, 1.0 ],
+			"scaling": [ 1.0, 1.0, 1.0 ]
+		}
+	}
+}
