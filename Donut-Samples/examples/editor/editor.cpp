@@ -268,6 +268,7 @@ public:
         if (m_RtReady)
         {
             m_Rt.m_UpdateWindowTitle = false;
+            m_Rt.SetCmaa2Enabled(true);
             m_Rt.FrameCamera();
             Log("RT viewport renderer ready (same render as engine)");
         }
