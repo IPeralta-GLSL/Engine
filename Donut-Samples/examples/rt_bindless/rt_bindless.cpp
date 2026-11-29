@@ -622,6 +622,7 @@ private:
             const dm::quaternion<float> deltaRotation = dm::rotationQuat(axes[axisIndex], angleDelta);
             const dm::quaternion<float> result = dm::normalize(MultiplyQuat(deltaRotation, startRotation));
             transform.rotation = dm::float4(result.x, result.y, result.z, result.w);
+            m_GizmoDirty = true;
             return;
         }
 
@@ -640,11 +641,13 @@ private:
         {
             const float worldPerPixel = worldSize / dirLength;
             transform.translation[axisIndex] = m_DragStartTransform.translation[axisIndex] + projectedDelta * worldPerPixel;
+            m_GizmoDirty = true;
         }
         else
         {
             const float factor = std::max(0.05f, 1.f + projectedDelta / dirLength);
             transform.scaling[axisIndex] = std::max(0.01f, m_DragStartTransform.scaling[axisIndex] * factor);
+            m_GizmoDirty = true;
         }
     }
 
@@ -662,6 +665,7 @@ private:
 
     int m_GizmoHover = 0;
     int m_GizmoActive = 0;
+    bool m_GizmoDirty = false;
     ImVec2 m_DragStartMouse = ImVec2(0.f, 0.f);
     ecs::TransformAttribute m_DragStartTransform;
     entt::entity m_DragEntity = entt::null;
@@ -769,6 +773,67 @@ public:
 
     dm::float3 GetCameraPosition() const { return m_Camera.GetPosition(); }
     dm::float3 GetCameraTarget() const { return m_Camera.GetPosition() + m_Camera.GetDir(); }
+    const dm::affine3& GetCameraWorldToView() const { return m_Camera.GetWorldToViewMatrix(); }
+
+    dm::float3 GetSceneCenter() const
+    {
+        if (m_Scene && m_Scene->GetSceneGraph() && m_Scene->GetSceneGraph()->GetRootNode())
+            return m_Scene->GetSceneGraph()->GetRootNode()->GetGlobalBoundingBox().center();
+        return dm::float3(0.f);
+    }
+
+    static bool RayAabb(const dm::float3& ro, const dm::float3& rd, const dm::float3& center, const dm::float3& half, float& tHit)
+    {
+        float tmin = 0.f, tmax = 1e30f;
+        for (int i = 0; i < 3; i++)
+        {
+            if (std::abs(rd[i]) < 1e-8f)
+            {
+                if (ro[i] < center[i] - half[i] || ro[i] > center[i] + half[i])
+                    return false;
+            }
+            else
+            {
+                const float inv = 1.f / rd[i];
+                float t1 = (center[i] - half[i] - ro[i]) * inv;
+                float t2 = (center[i] + half[i] - ro[i]) * inv;
+                if (t1 > t2)
+                    std::swap(t1, t2);
+                tmin = std::max(tmin, t1);
+                tmax = std::min(tmax, t2);
+                if (tmin > tmax)
+                    return false;
+            }
+        }
+        tHit = tmin;
+        return true;
+    }
+
+    std::string PickModelName(const dm::float3& ro, const dm::float3& rd) const
+    {
+        if (!m_Scene || !m_Scene->GetSceneGraph())
+            return std::string();
+        float bestT = 1e30f;
+        std::string bestName;
+        for (const auto& instance : m_Scene->GetSceneGraph()->GetMeshInstances())
+        {
+            engine::SceneGraphNode* node = instance->GetNode();
+            if (!node)
+                continue;
+            const dm::box3& bb = node->GetGlobalBoundingBox();
+            if (bb.isempty())
+                continue;
+            float t;
+            if (!RayAabb(ro, rd, bb.center(), bb.diagonal() * 0.5f, t) || t >= bestT)
+                continue;
+            bestT = t;
+            engine::SceneGraphNode* top = node;
+            while (top->GetParent() && top->GetParent()->GetParent())
+                top = top->GetParent();
+            bestName = top->GetName();
+        }
+        return bestName;
+    }
 
     void GamepadUpdate(float lx, float ly, float rx, float ry, float ud, float sp, float dt)
     {

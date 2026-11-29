@@ -57,7 +57,7 @@ ImGui_Renderer::ImGui_Renderer(DeviceManager *devManager)
 {
     ImGui::CreateContext();
 
-    m_defaultFont = std::make_shared<RegisteredFont>(13.f);
+    m_defaultFont = std::make_shared<RegisteredFont>(15.f);
     m_fonts.push_back(m_defaultFont);
 }
 

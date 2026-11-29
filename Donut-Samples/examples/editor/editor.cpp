@@ -22,6 +22,7 @@
 #undef WinMain
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -294,7 +295,7 @@ public:
         if (iconFontFile)
         {
             std::vector<char> iconFontData((std::istreambuf_iterator<char>(iconFontFile)), std::istreambuf_iterator<char>());
-            auto iconFont = ImGui_Renderer::CreateFontFromMemory(iconFontData.data(), iconFontData.size(), 13.0f * 2.0f / 3.0f);
+            auto iconFont = ImGui_Renderer::CreateFontFromMemory(iconFontData.data(), iconFontData.size(), 15.0f * 2.0f / 3.0f);
             iconFont->SetMerge(true);
             iconFont->SetGlyphRanges(iconRanges);
         }
@@ -434,7 +435,7 @@ public:
             return true;
         if (m_ViewportHovered)
         {
-            if (button == 0 && action == 1 && !m_RtReady)
+            if (button == 0 && action == 1 && m_GizmoHover == 0 && m_GizmoActive == 0)
                 PickAtMouse();
             if (m_RtReady)
                 m_Rt.MouseButtonUpdate(button, action, mods);
@@ -554,7 +555,7 @@ protected:
         const float ndcY = 1.f - (rel.y / m_ViewportSize.y) * 2.f;
         const float aspect = m_ViewportSize.x / std::max(m_ViewportSize.y, 1.f);
         const dm::float4x4 proj = perspProjD3DStyleReverse(dm::PI_f * 0.25f, aspect, 0.1f);
-        const dm::float4x4 viewProj = affineToHomogeneous(m_Camera.GetWorldToViewMatrix()) * proj;
+        const dm::float4x4 viewProj = affineToHomogeneous(m_RtReady ? m_Rt.GetCameraWorldToView() : m_Camera.GetWorldToViewMatrix()) * proj;
         const dm::float4x4 inv = inverse(viewProj);
 
         dm::float4 nearH = inv * dm::float4(ndcX, ndcY, 1.f, 1.f);
@@ -565,24 +566,40 @@ protected:
 
         float bestT = 1e30f;
         entt::entity best = entt::null;
-        for (ecs::Prim prim : m_Stage.GetPrims())
+        if (m_RtReady)
         {
-            if (m_Hidden.count(prim.GetEntity()))
-                continue;
-            dm::float3 t, s; dm::quaternion<float> r; dm::float4 c;
-            GetProxy(prim, t, r, s, c);
-            float hit;
-            if (RayBox(nearP, dir, t, s, hit) && hit < bestT)
+            const std::string modelName = m_Rt.PickModelName(nearP, dir);
+            if (!modelName.empty())
             {
-                bestT = hit;
-                best = prim.GetEntity();
+                for (ecs::Prim prim : m_Stage.GetPrims())
+                {
+                    if (prim.HasAttribute<ecs::NameAttribute>() && prim.GetAttribute<ecs::NameAttribute>().value == modelName)
+                    {
+                        best = prim.GetEntity();
+                        break;
+                    }
+                }
             }
         }
-        if (best != entt::null)
+        if (best == entt::null)
         {
-            m_Selected = best;
-            Log("Selected prim #" + std::to_string(uint32_t(best)));
+            for (ecs::Prim prim : m_Stage.GetPrims())
+            {
+                if (m_Hidden.count(prim.GetEntity()))
+                    continue;
+                dm::float3 t, s; dm::quaternion<float> r; dm::float4 c;
+                GetProxy(prim, t, r, s, c);
+                float hit;
+                if (RayBox(nearP, dir, t, s, hit) && hit < bestT)
+                {
+                    bestT = hit;
+                    best = prim.GetEntity();
+                }
+            }
         }
+        m_Selected = best;
+        if (best != entt::null)
+            Log("Selected prim #" + std::to_string(uint32_t(best)));
     }
 
     void RenderProxies(nvrhi::IFramebuffer* framebuffer)
@@ -674,16 +691,16 @@ protected:
         {
             if (ImGui::BeginMenu(ICON_FA_FILE " File"))
             {
-                if (ImGui::MenuItem("Open Stage..."))
+                if (ImGui::MenuItem(ICON_FA_FOLDER_OPEN " Open Stage..."))
                     m_ShowOpenDialog = true;
-                if (ImGui::MenuItem("Save Stage"))
+                if (ImGui::MenuItem(ICON_FA_FLOPPY_DISK " Save Stage"))
                     SaveStage(m_StageFile);
-                if (ImGui::MenuItem("Save As..."))
+                if (ImGui::MenuItem(ICON_FA_FLOPPY_DISK " Save As..."))
                     m_ShowSaveDialog = true;
-                if (ImGui::MenuItem("Reload"))
+                if (ImGui::MenuItem(ICON_FA_ROTATE " Reload"))
                     LoadStage(m_StageFile);
                 ImGui::Separator();
-                if (ImGui::MenuItem("Play"))
+                if (ImGui::MenuItem(ICON_FA_PLAY " Play"))
                     Play();
                 ImGui::EndMenu();
             }
@@ -736,9 +753,24 @@ protected:
         DrawContentPanel();
         DrawConsolePanel();
 
+        if (m_RtReady && !m_Playing)
+        {
+            DrawEditorGizmo();
+            DrawViewportIcons();
+        }
+
         ImGuiViewport* mainVp = ImGui::GetMainViewport();
-        m_ViewportPos = mainVp->WorkPos;
-        m_ViewportSize = mainVp->WorkSize;
+        ImGuiDockNode* centralNode = ImGui::DockBuilderGetCentralNode(dock);
+        if (centralNode)
+        {
+            m_ViewportPos = centralNode->Pos;
+            m_ViewportSize = centralNode->Size;
+        }
+        else
+        {
+            m_ViewportPos = mainVp->WorkPos;
+            m_ViewportSize = mainVp->WorkSize;
+        }
         const ImVec2 mouse = ImGui::GetIO().MousePos;
         const bool overWork = mouse.x >= mainVp->WorkPos.x && mouse.y >= mainVp->WorkPos.y &&
             mouse.x <= mainVp->WorkPos.x + mainVp->WorkSize.x && mouse.y <= mainVp->WorkPos.y + mainVp->WorkSize.y;
@@ -840,6 +872,303 @@ protected:
             m_Rt.SetSkyEnabled(!hidden);
     }
 
+    static float DistancePointSegment(const ImVec2& p, const ImVec2& a, const ImVec2& b)
+    {
+        const float abx = b.x - a.x;
+        const float aby = b.y - a.y;
+        const float lengthSquared = abx * abx + aby * aby;
+        float t = 0.f;
+        if (lengthSquared > 1e-6f)
+            t = std::clamp(((p.x - a.x) * abx + (p.y - a.y) * aby) / lengthSquared, 0.f, 1.f);
+        const float cx = a.x + abx * t;
+        const float cy = a.y + aby * t;
+        const float dx = p.x - cx;
+        const float dy = p.y - cy;
+        return std::sqrt(dx * dx + dy * dy);
+    }
+
+    static ImU32 AxisColor(int axis, bool highlighted)
+    {
+        if (highlighted)
+            return ImGui::ColorConvertFloat4ToU32(ImVec4(1.0f, 0.85f, 0.2f, 1.0f));
+        if (axis == 0)
+            return ImGui::ColorConvertFloat4ToU32(ImVec4(0.90f, 0.25f, 0.25f, 1.0f));
+        if (axis == 1)
+            return ImGui::ColorConvertFloat4ToU32(ImVec4(0.30f, 0.85f, 0.30f, 1.0f));
+        return ImGui::ColorConvertFloat4ToU32(ImVec4(0.30f, 0.45f, 0.95f, 1.0f));
+    }
+
+    static dm::quaternion<float> MultiplyQuat(const dm::quaternion<float>& a, const dm::quaternion<float>& b)
+    {
+        return dm::quaternion<float>(
+            a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+            a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+            a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+            a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w);
+    }
+
+    bool ProjectToScreen(const dm::float3& world, ImVec2& out) const
+    {
+        const ImVec2 display = ImGui::GetIO().DisplaySize;
+        const float aspect = display.x / std::max(display.y, 1.f);
+        const dm::float4x4 proj = dm::perspProjD3DStyleReverse(dm::PI_f * 0.25f, aspect, 0.1f);
+        const dm::float4x4 viewProj = dm::affineToHomogeneous(m_Rt.GetCameraWorldToView()) * proj;
+        dm::float4 clip = dm::float4(world, 1.f) * viewProj;
+        if (clip.w <= 1e-4f)
+            return false;
+        const dm::float3 ndc = dm::float3(clip.x, clip.y, clip.z) / clip.w;
+        out = ImVec2((ndc.x * 0.5f + 0.5f) * display.x, (1.f - (ndc.y * 0.5f + 0.5f)) * display.y);
+        return out.x >= m_ViewportPos.x && out.y >= m_ViewportPos.y &&
+            out.x <= m_ViewportPos.x + m_ViewportSize.x && out.y <= m_ViewportPos.y + m_ViewportSize.y;
+    }
+
+    void DrawEditorGizmo()
+    {
+        if (m_Selected == entt::null)
+        {
+            m_GizmoHover = 0;
+            return;
+        }
+        ecs::Prim prim(m_Stage.GetRegistry(), m_Selected);
+        if (!prim.IsValid() || !prim.HasAttribute<ecs::TransformAttribute>())
+        {
+            m_GizmoHover = 0;
+            return;
+        }
+        ecs::TransformAttribute& transform = prim.GetAttribute<ecs::TransformAttribute>();
+        const bool isLight = prim.HasAttribute<ecs::DirectionalLightAttribute>();
+        const dm::float3 gizmoCenter = isLight ? m_Rt.GetSceneCenter() : transform.translation;
+        ImVec2 origin;
+        if (!ProjectToScreen(gizmoCenter, origin))
+        {
+            m_GizmoHover = 0;
+            return;
+        }
+        const float distanceToCamera = dm::length(gizmoCenter - m_Rt.GetCameraPosition());
+        const float worldSize = std::max(0.25f, distanceToCamera * 0.12f);
+        const dm::float3 axes[3] = { dm::float3(1.f, 0.f, 0.f), dm::float3(0.f, 1.f, 0.f), dm::float3(0.f, 0.f, 1.f) };
+        ImVec2 ends[3];
+        bool endValid[3] = { false, false, false };
+        for (int i = 0; i < 3; i++)
+        {
+            ImVec2 projected;
+            if (ProjectToScreen(gizmoCenter + axes[i] * worldSize, projected))
+            {
+                ends[i] = projected;
+                endValid[i] = true;
+            }
+        }
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        ImDrawList* drawList = ImGui::GetForegroundDrawList();
+        drawList->PushClipRect(m_ViewportPos, ImVec2(m_ViewportPos.x + m_ViewportSize.x, m_ViewportPos.y + m_ViewportSize.y), true);
+        int hover = 0;
+        if (!isLight)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                if (!endValid[i])
+                    continue;
+                const float sx = origin.x + (ends[i].x - origin.x) * 1.15f;
+                const float sy = origin.y + (ends[i].y - origin.y) * 1.15f;
+                const float dx = mouse.x - sx;
+                const float dy = mouse.y - sy;
+                if (dx * dx + dy * dy < 100.f)
+                    hover = 7 + i;
+            }
+            if (hover == 0)
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    if (endValid[i] && DistancePointSegment(mouse, origin, ends[i]) < 7.f)
+                        hover = 1 + i;
+                }
+            }
+        }
+        if (hover == 0)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                const dm::float3 u = axes[(i + 1) % 3];
+                const dm::float3 v = axes[(i + 2) % 3];
+                ImVec2 previous;
+                bool hasPrevious = false;
+                float best = 1e9f;
+                const int segments = 48;
+                for (int k = 0; k <= segments; k++)
+                {
+                    const float angle = (float(k) / float(segments)) * 2.f * dm::PI_f;
+                    ImVec2 projected;
+                    if (!ProjectToScreen(gizmoCenter + (u * std::cos(angle) + v * std::sin(angle)) * (worldSize * 0.78f), projected))
+                    {
+                        hasPrevious = false;
+                        continue;
+                    }
+                    if (hasPrevious)
+                        best = std::min(best, DistancePointSegment(mouse, previous, projected));
+                    previous = projected;
+                    hasPrevious = true;
+                }
+                if (best < 7.f)
+                {
+                    hover = 4 + i;
+                    break;
+                }
+            }
+        }
+        m_GizmoHover = hover;
+        for (int i = 0; i < 3; i++)
+        {
+            const dm::float3 u = axes[(i + 1) % 3];
+            const dm::float3 v = axes[(i + 2) % 3];
+            const bool highlighted = (m_GizmoHover == 4 + i || m_GizmoActive == 4 + i);
+            ImVec2 previous;
+            bool hasPrevious = false;
+            const int segments = 48;
+            for (int k = 0; k <= segments; k++)
+            {
+                const float angle = (float(k) / float(segments)) * 2.f * dm::PI_f;
+                ImVec2 projected;
+                if (!ProjectToScreen(gizmoCenter + (u * std::cos(angle) + v * std::sin(angle)) * (worldSize * 0.78f), projected))
+                {
+                    hasPrevious = false;
+                    continue;
+                }
+                if (hasPrevious)
+                    drawList->AddLine(previous, projected, AxisColor(i, highlighted), highlighted ? 2.5f : 1.5f);
+                previous = projected;
+                hasPrevious = true;
+            }
+        }
+        if (!isLight)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                if (!endValid[i])
+                    continue;
+                const bool translateHighlighted = (m_GizmoHover == 1 + i || m_GizmoActive == 1 + i);
+                const bool scaleHighlighted = (m_GizmoHover == 7 + i || m_GizmoActive == 7 + i);
+                drawList->AddLine(origin, ends[i], AxisColor(i, translateHighlighted), translateHighlighted ? 3.f : 2.f);
+                const float dirX = ends[i].x - origin.x;
+                const float dirY = ends[i].y - origin.y;
+                const float dirLength = std::sqrt(dirX * dirX + dirY * dirY);
+                if (dirLength > 1.f)
+                {
+                    const float dx = dirX / dirLength;
+                    const float dy = dirY / dirLength;
+                    const ImVec2 base(ends[i].x - dx * 12.f, ends[i].y - dy * 12.f);
+                    drawList->AddTriangleFilled(
+                        ends[i],
+                        ImVec2(base.x - dy * 6.f, base.y + dx * 6.f),
+                        ImVec2(base.x + dy * 6.f, base.y - dx * 6.f),
+                        AxisColor(i, translateHighlighted));
+                }
+                const float sx = origin.x + dirX * 1.15f;
+                const float sy = origin.y + dirY * 1.15f;
+                drawList->AddRectFilled(ImVec2(sx - 5.f, sy - 5.f), ImVec2(sx + 5.f, sy + 5.f), AxisColor(i, scaleHighlighted));
+            }
+        }
+        if (hover != 0 && m_GizmoActive == 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+        {
+            m_GizmoActive = hover;
+            m_DragStartMouse = mouse;
+            m_DragStartTransform = transform;
+            m_DragEntity = m_Selected;
+            if (prim.HasAttribute<ecs::CameraAttribute>())
+                m_DragStartCamTarget = prim.GetAttribute<ecs::CameraAttribute>().target;
+        }
+        if (m_GizmoActive == 0 || !ImGui::IsMouseDown(ImGuiMouseButton_Left))
+        {
+            drawList->PopClipRect();
+            return;
+        }
+        const int mode = (m_GizmoActive - 1) / 3;
+        const int axisIndex = (m_GizmoActive - 1) % 3;
+        const float deltaX = mouse.x - m_DragStartMouse.x;
+        const float deltaY = mouse.y - m_DragStartMouse.y;
+        if (mode == 1)
+        {
+            const float startAngle = std::atan2(m_DragStartMouse.y - origin.y, m_DragStartMouse.x - origin.x);
+            const float currentAngle = std::atan2(mouse.y - origin.y, mouse.x - origin.x);
+            float angleDelta = currentAngle - startAngle;
+            while (angleDelta > dm::PI_f)
+                angleDelta -= 2.f * dm::PI_f;
+            while (angleDelta < -dm::PI_f)
+                angleDelta += 2.f * dm::PI_f;
+            const dm::quaternion<float> startRotation = dm::quaternion<float>::fromXYZW(m_DragStartTransform.rotation);
+            const dm::quaternion<float> deltaRotation = dm::rotationQuat(axes[axisIndex], angleDelta);
+            const dm::quaternion<float> result = dm::normalize(MultiplyQuat(deltaRotation, startRotation));
+            transform.rotation = dm::float4(result.x, result.y, result.z, result.w);
+            drawList->PopClipRect();
+            return;
+        }
+        if (!endValid[axisIndex])
+            return;
+        const float dirX = ends[axisIndex].x - origin.x;
+        const float dirY = ends[axisIndex].y - origin.y;
+        const float dirLength = std::sqrt(dirX * dirX + dirY * dirY);
+        if (dirLength <= 1.f)
+            return;
+        const float projectedDelta = (deltaX * dirX + deltaY * dirY) / dirLength;
+        if (mode == 0)
+        {
+            const float worldPerPixel = worldSize / dirLength;
+            transform.translation[axisIndex] = m_DragStartTransform.translation[axisIndex] + projectedDelta * worldPerPixel;
+        }
+        else
+        {
+            const float factor = std::max(0.05f, 1.f + projectedDelta / dirLength);
+            transform.scaling[axisIndex] = std::max(0.01f, m_DragStartTransform.scaling[axisIndex] * factor);
+        }
+        if (prim.HasAttribute<ecs::CameraAttribute>())
+        {
+            auto& cam = prim.GetAttribute<ecs::CameraAttribute>();
+            const dm::float3 delta = transform.translation - m_DragStartTransform.translation;
+            cam.position = transform.translation;
+            cam.target = m_DragStartCamTarget + delta;
+        }
+        drawList->PopClipRect();
+    }
+
+    void DrawViewportIcons()
+    {
+        ImFont* font = ImGui::GetFont();
+        ImDrawList* drawList = ImGui::GetForegroundDrawList();
+        drawList->PushClipRect(m_ViewportPos, ImVec2(m_ViewportPos.x + m_ViewportSize.x, m_ViewportPos.y + m_ViewportSize.y), true);
+        const ImU32 iconColor = IM_COL32(80, 220, 120, 255);
+        const float iconSize = 30.f;
+        const dm::float3 sceneCenter = m_Rt.GetSceneCenter();
+        for (ecs::Prim prim : m_Stage.GetPrims())
+        {
+            const char* icon = nullptr;
+            dm::float3 worldPos(0.f);
+            if (prim.HasAttribute<ecs::CameraAttribute>())
+            {
+                worldPos = prim.GetAttribute<ecs::CameraAttribute>().position;
+                icon = ICON_FA_CAMERA;
+            }
+            else if (prim.HasAttribute<ecs::DirectionalLightAttribute>())
+            {
+                worldPos = sceneCenter;
+                icon = ICON_FA_SUN;
+            }
+            else if (prim.HasAttribute<ecs::SkyAttribute>())
+            {
+                worldPos = sceneCenter;
+                icon = ICON_FA_CLOUD;
+            }
+            if (!icon)
+                continue;
+            ImVec2 screen;
+            if (ProjectToScreen(worldPos, screen))
+            {
+                if (icon == ICON_FA_CLOUD)
+                    screen.x += 40.f;
+                drawList->AddText(font, iconSize, ImVec2(screen.x - iconSize * 0.5f, screen.y - iconSize * 0.5f), iconColor, icon);
+            }
+        }
+        drawList->PopClipRect();
+    }
+
     void DrawStagePanel()
     {
         ImGui::Begin("Stage");
@@ -881,16 +1210,17 @@ protected:
                 Log((newHidden ? "Hidden " : "Shown ") + label);
             }
             ImDrawList* dl = ImGui::GetWindowDrawList();
-            const ImVec2 c = ImVec2(eyePos.x + 9, eyePos.y + 9);
             const ImU32 eyeCol = ImGui::GetColorU32(hidden ? ImGuiCol_TextDisabled : ImGuiCol_CheckMark);
-            dl->AddCircle(c, 6.f, eyeCol, 12, 1.5f);
-            dl->AddCircleFilled(c, 2.5f, eyeCol, 8);
-            if (hidden)
-                dl->AddLine(ImVec2(c.x - 7, c.y + 7), ImVec2(c.x + 7, c.y - 7), eyeCol, 1.5f);
+            dl->AddText(ImGui::GetFont(), 14.f, eyePos, eyeCol, hidden ? ICON_FA_EYE_SLASH : ICON_FA_EYE);
             ImGui::SameLine();
+            std::string displayLabel = label;
+            if (prim.HasAttribute<ecs::CameraAttribute>())
+                displayLabel = std::string(ICON_FA_CAMERA) + " " + label;
+            else if (prim.HasAttribute<ecs::DirectionalLightAttribute>())
+                displayLabel = std::string(ICON_FA_SUN) + " " + label;
             if (hidden)
                 ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-            if (ImGui::Selectable(label.c_str(), m_Selected == prim.GetEntity()))
+            if (ImGui::Selectable(displayLabel.c_str(), m_Selected == prim.GetEntity()))
             {
                 m_Selected = prim.GetEntity();
                 Log("Selected " + label);
@@ -1232,6 +1562,12 @@ private:
     bool m_Playing = false;
     dm::float3 m_PrevCamPos = dm::float3(0.f);
     dm::float3 m_PrevCamTarget = dm::float3(0.f);
+    int m_GizmoHover = 0;
+    int m_GizmoActive = 0;
+    ImVec2 m_DragStartMouse = ImVec2(0.f, 0.f);
+    ecs::TransformAttribute m_DragStartTransform;
+    entt::entity m_DragEntity = entt::null;
+    dm::float3 m_DragStartCamTarget = dm::float3(0.f);
     bool m_SsaoEnabled = true;
     bool m_BloomEnabled = true;
     bool m_ToneMappingEnabled = true;
