@@ -33,7 +33,8 @@ threshold_compile_shaders(
     CONFIG ${CMAKE_CURRENT_SOURCE_DIR}/shaders.cfg
     SOURCES ${shaders}
     FOLDER ${folder}
-    DXIL ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/shaders/${project}/dxil
+    DXIL_SLANG ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/shaders/${project}/dxil
+    SHADERMAKE_OPTIONS "--slangHLSL"
 )
 
 add_executable(${project} WIN32 ${sources})

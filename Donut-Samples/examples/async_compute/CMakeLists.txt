@@ -33,6 +33,8 @@ threshold_compile_shaders_all_platforms(
     CONFIG ${CMAKE_CURRENT_SOURCE_DIR}/shaders.cfg
     FOLDER ${folder}
     OUTPUT_BASE ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/shaders/${project}
+    SLANG
+    SHADERMAKE_OPTIONS "--slangHLSL"
 )
 
 add_executable(${project} WIN32 ${sources})

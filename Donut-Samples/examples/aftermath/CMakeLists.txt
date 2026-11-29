@@ -33,9 +33,10 @@ threshold_compile_shaders_all_platforms(
     CONFIG ${CMAKE_CURRENT_SOURCE_DIR}/shaders.cfg
     FOLDER ${folder}
     OUTPUT_BASE ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/shaders/${project}
+    SLANG
 # applications using Aftermath need to set the --embedPDB option when compiling shaders
 # without it, NSight will not be able to resolve back to original source (only to shader IL)
-    SHADERMAKE_OPTIONS --embedPDB
+    SHADERMAKE_OPTIONS "--embedPDB --slangHLSL"
 )
 
 add_executable(${project} WIN32 ${sources})
