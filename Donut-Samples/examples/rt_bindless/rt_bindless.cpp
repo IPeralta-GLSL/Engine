@@ -1528,7 +1528,9 @@ public:
             m_GeomNormal = GetDevice()->createTexture(gbufferDesc);
 
             gbufferDesc.debugName = "ReprojMap";
+            gbufferDesc.format = nvrhi::Format::RGBA32_FLOAT;
             m_ReprojMap = GetDevice()->createTexture(gbufferDesc);
+            gbufferDesc.format = nvrhi::Format::RGBA16_FLOAT;
 
             for (int i = 0; i < 3; i++)
             {

@@ -67,7 +67,9 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 gtid : SV_GroupThreadID, uint
     t_Depth.GetDimensions(width, height);
 
     bool writeResults = true;
-    float2 output = FFX_DNSR_Shadows_FilterSoftShadowsPass(gid, gtid, pixel, writeResults, 0, uint(g_Shadow.filter.x));
+    const uint stepsize = uint(g_Shadow.filter.x);
+    const uint pass = stepsize > 2 ? 2 : (stepsize > 1 ? 1 : 0);
+    float2 output = FFX_DNSR_Shadows_FilterSoftShadowsPass(gid, gtid, pixel, writeResults, pass, stepsize);
 
     if (writeResults && pixel.x < width && pixel.y < height)
         u_Out[pixel] = max(0.0, output);

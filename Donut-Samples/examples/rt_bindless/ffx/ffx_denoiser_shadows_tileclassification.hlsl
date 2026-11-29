@@ -423,9 +423,9 @@ void FFX_DNSR_Shadows_TileClassification(uint group_index, uint2 gid)
             }
 
             // Reduce history weighting
-            float const sigma = 2.0f;
-            float const temporal_discontinuity = (previous_moments.w - moments_current.w) / max(0.5f * std_deviation, 0.001f);
-            float const sample_counter_damper = exp(-temporal_discontinuity * temporal_discontinuity / sigma);
+            const float sigma = 2.0f;
+            const float temporal_discontinuity = (previous_moments.w - moments_current.w) / max(0.5f * std_deviation, 0.001f);
+            const float sample_counter_damper = exp(-temporal_discontinuity * temporal_discontinuity / sigma);
 
             // Tom: scaling by too low a value causes all sorts of artifacts,
             // e.g. the edge of a soft shadow moving away becomes overly bright.

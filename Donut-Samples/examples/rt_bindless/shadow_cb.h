@@ -1,6 +1,8 @@
 #ifndef SHADOW_CB_H
 #define SHADOW_CB_H
 
+#pragma pack_matrix(row_major)
+
 #include <donut/shaders/view_cb.h>
 
 struct ShadowDenoiseConstants
