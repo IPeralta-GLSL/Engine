@@ -55,7 +55,7 @@ using namespace donut::math;
 #include <donut/shaders/sky_cb.h>
 
 #include "lighting_cb.h"
-#include "denoise_cb.h"
+#include "shadow_cb.h"
 #include "cmaa2_pass.h"
 
 static const char* g_WindowTitle = "Threshold Engine: Bindless Ray Tracing";
@@ -695,13 +695,13 @@ private:
     bool m_SunEnabled = true;
     bool m_SkyEnabled = true;
 
-    nvrhi::TextureHandle m_VisHistory[2];
     nvrhi::TextureHandle m_DepthHistory[2];
-    nvrhi::TextureHandle m_NormalHistory[2];
-    nvrhi::BindingSetHandle m_BindingSet[2];
+    nvrhi::TextureHandle m_Moments[2];
+    nvrhi::BindingSetHandle m_BindingSet;
     int m_HistoryIndex = 0;
     bool m_HasPrevViewProj = false;
     dm::float4x4 m_PrevViewProj;
+    dm::float4x4 m_PrevClipToView;
 
     std::shared_ptr<engine::ShaderFactory> m_ShaderFactory;
     std::shared_ptr<engine::DescriptorTableManager> m_DescriptorTable;
@@ -713,12 +713,25 @@ private:
     nvrhi::TextureHandle m_AmbientOcclusion;
     nvrhi::TextureHandle m_DirectBuffer;
     nvrhi::TextureHandle m_VisBuffer;
-    nvrhi::TextureHandle m_BlueNoiseTexture;
-    nvrhi::TextureHandle m_DenoiseBuffer[2];
+    nvrhi::TextureHandle m_GeomNormal;
+    nvrhi::TextureHandle m_ReprojMap;
+    nvrhi::TextureHandle m_ShadowMask;
+    nvrhi::TextureHandle m_TileMeta;
+    nvrhi::TextureHandle m_DenoiseBuffer[3];
     std::unique_ptr<render::SsaoPass> m_SsaoPass;
     render::SsaoParameters m_SsaoParams;
+    nvrhi::BufferHandle m_ReprojectCB;
+    nvrhi::BufferHandle m_BitpackCB;
     nvrhi::BufferHandle m_TemporalCB;
-    nvrhi::BufferHandle m_AtrousCB[4];
+    nvrhi::BufferHandle m_AtrousCB[3];
+    nvrhi::BindingLayoutHandle m_ReprojectLayout;
+    nvrhi::ShaderHandle m_ReprojectShader;
+    nvrhi::ComputePipelineHandle m_ReprojectPipeline;
+    nvrhi::BindingSetHandle m_ReprojectBindingSet[2];
+    nvrhi::BindingLayoutHandle m_BitpackLayout;
+    nvrhi::ShaderHandle m_BitpackShader;
+    nvrhi::ComputePipelineHandle m_BitpackPipeline;
+    nvrhi::BindingSetHandle m_BitpackBindingSet;
     nvrhi::BindingLayoutHandle m_TemporalLayout;
     nvrhi::ShaderHandle m_TemporalShader;
     nvrhi::ComputePipelineHandle m_TemporalPipeline;
@@ -726,12 +739,13 @@ private:
     nvrhi::BindingLayoutHandle m_DenoiseLayout;
     nvrhi::ShaderHandle m_DenoiseShader;
     nvrhi::ComputePipelineHandle m_DenoisePipeline;
-    nvrhi::BindingSetHandle m_DenoiseBindingSet[4];
+    nvrhi::BindingSetHandle m_DenoiseBindingSet[3];
     nvrhi::BindingLayoutHandle m_CompositeLayout;
     nvrhi::ShaderHandle m_CompositeShader;
     nvrhi::ComputePipelineHandle m_CompositePipeline;
     nvrhi::BufferHandle m_CompositeCB;
     nvrhi::BindingSetHandle m_CompositeBindingSet;
+    nvrhi::BindingSetHandle m_CompositeNoDenoiseBindingSet;
     std::shared_ptr<engine::FramebufferFactory> m_HdrFramebuffer;
     std::shared_ptr<engine::FramebufferFactory> m_LdrFramebuffer;
     std::unique_ptr<render::BloomPass> m_BloomPass;
@@ -928,14 +942,61 @@ public:
         m_CompositeCB = GetDevice()->createBuffer(nvrhi::utils::CreateVolatileConstantBufferDesc(
             sizeof(CompositeConstants), "CompositeConstants", engine::c_MaxRenderPassConstantBufferVersions));
 
-        m_TemporalCB = GetDevice()->createBuffer(nvrhi::utils::CreateVolatileConstantBufferDesc(
-            sizeof(DenoiseConstants), "TemporalDenoiseConstants", engine::c_MaxRenderPassConstantBufferVersions));
+        m_ReprojectCB = GetDevice()->createBuffer(nvrhi::utils::CreateVolatileConstantBufferDesc(
+            sizeof(ShadowDenoiseConstants), "ShadowReprojectConstants", engine::c_MaxRenderPassConstantBufferVersions));
 
-        for (int i = 0; i < 4; i++)
+        m_BitpackCB = GetDevice()->createBuffer(nvrhi::utils::CreateVolatileConstantBufferDesc(
+            sizeof(ShadowDenoiseConstants), "ShadowBitpackConstants", engine::c_MaxRenderPassConstantBufferVersions));
+
+        m_TemporalCB = GetDevice()->createBuffer(nvrhi::utils::CreateVolatileConstantBufferDesc(
+            sizeof(ShadowDenoiseConstants), "ShadowTemporalConstants", engine::c_MaxRenderPassConstantBufferVersions));
+
+        for (int i = 0; i < 3; i++)
         {
             m_AtrousCB[i] = GetDevice()->createBuffer(nvrhi::utils::CreateVolatileConstantBufferDesc(
-                sizeof(DenoiseConstants), "AtrousDenoiseConstants", engine::c_MaxRenderPassConstantBufferVersions));
+                sizeof(ShadowDenoiseConstants), "ShadowAtrousConstants", engine::c_MaxRenderPassConstantBufferVersions));
         }
+
+        nvrhi::BindingLayoutDesc reprojectLayoutDesc;
+        reprojectLayoutDesc.visibility = nvrhi::ShaderType::Compute;
+        reprojectLayoutDesc.bindings = {
+            nvrhi::BindingLayoutItem::VolatileConstantBuffer(0),
+            nvrhi::BindingLayoutItem::Texture_SRV(0),
+            nvrhi::BindingLayoutItem::Texture_SRV(1),
+            nvrhi::BindingLayoutItem::Texture_SRV(2),
+            nvrhi::BindingLayoutItem::Texture_UAV(0),
+            nvrhi::BindingLayoutItem::Texture_UAV(1)
+        };
+        m_ReprojectLayout = GetDevice()->createBindingLayout(reprojectLayoutDesc);
+        m_ReprojectShader = m_ShaderFactory->CreateShader("app/shadow_reproject.hlsl", "main", nullptr, nvrhi::ShaderType::Compute);
+        if (!m_ReprojectShader)
+            return false;
+
+        nvrhi::ComputePipelineDesc reprojectPipelineDesc;
+        reprojectPipelineDesc.bindingLayouts = { m_ReprojectLayout };
+        reprojectPipelineDesc.CS = m_ReprojectShader;
+        m_ReprojectPipeline = GetDevice()->createComputePipeline(reprojectPipelineDesc);
+        if (!m_ReprojectPipeline)
+            return false;
+
+        nvrhi::BindingLayoutDesc bitpackLayoutDesc;
+        bitpackLayoutDesc.visibility = nvrhi::ShaderType::Compute;
+        bitpackLayoutDesc.bindings = {
+            nvrhi::BindingLayoutItem::VolatileConstantBuffer(0),
+            nvrhi::BindingLayoutItem::Texture_SRV(0),
+            nvrhi::BindingLayoutItem::Texture_UAV(0)
+        };
+        m_BitpackLayout = GetDevice()->createBindingLayout(bitpackLayoutDesc);
+        m_BitpackShader = m_ShaderFactory->CreateShader("app/shadow_bitpack.hlsl", "main", nullptr, nvrhi::ShaderType::Compute);
+        if (!m_BitpackShader)
+            return false;
+
+        nvrhi::ComputePipelineDesc bitpackPipelineDesc;
+        bitpackPipelineDesc.bindingLayouts = { m_BitpackLayout };
+        bitpackPipelineDesc.CS = m_BitpackShader;
+        m_BitpackPipeline = GetDevice()->createComputePipeline(bitpackPipelineDesc);
+        if (!m_BitpackPipeline)
+            return false;
 
         nvrhi::BindingLayoutDesc temporalLayoutDesc;
         temporalLayoutDesc.visibility = nvrhi::ShaderType::Compute;
@@ -947,10 +1008,12 @@ public:
             nvrhi::BindingLayoutItem::Texture_SRV(3),
             nvrhi::BindingLayoutItem::Texture_SRV(4),
             nvrhi::BindingLayoutItem::Texture_SRV(5),
+            nvrhi::BindingLayoutItem::Texture_SRV(6),
+            nvrhi::BindingLayoutItem::Texture_SRV(7),
             nvrhi::BindingLayoutItem::Texture_UAV(0),
             nvrhi::BindingLayoutItem::Texture_UAV(1),
             nvrhi::BindingLayoutItem::Texture_UAV(2),
-            nvrhi::BindingLayoutItem::Texture_UAV(3)
+            nvrhi::BindingLayoutItem::Sampler(0)
         };
         m_TemporalLayout = GetDevice()->createBindingLayout(temporalLayoutDesc);
         m_TemporalShader = m_ShaderFactory->CreateShader("app/shadow_temporal.hlsl", "main", nullptr, nvrhi::ShaderType::Compute);
@@ -971,6 +1034,7 @@ public:
             nvrhi::BindingLayoutItem::Texture_SRV(0),
             nvrhi::BindingLayoutItem::Texture_SRV(1),
             nvrhi::BindingLayoutItem::Texture_SRV(2),
+            nvrhi::BindingLayoutItem::Texture_SRV(3),
             nvrhi::BindingLayoutItem::Texture_UAV(0)
         };
         m_DenoiseLayout = GetDevice()->createBindingLayout(denoiseLayoutDesc);
@@ -1005,14 +1069,13 @@ public:
             nvrhi::BindingLayoutItem::StructuredBuffer_SRV(1),
             nvrhi::BindingLayoutItem::StructuredBuffer_SRV(2),
             nvrhi::BindingLayoutItem::StructuredBuffer_SRV(3),
-            nvrhi::BindingLayoutItem::Texture_SRV(4),
-            nvrhi::BindingLayoutItem::Texture_SRV(5),
             nvrhi::BindingLayoutItem::Sampler(0),
             nvrhi::BindingLayoutItem::Texture_UAV(0),
             nvrhi::BindingLayoutItem::Texture_UAV(1),
             nvrhi::BindingLayoutItem::Texture_UAV(2),
             nvrhi::BindingLayoutItem::Texture_UAV(3),
-            nvrhi::BindingLayoutItem::Texture_UAV(4)
+            nvrhi::BindingLayoutItem::Texture_UAV(4),
+            nvrhi::BindingLayoutItem::Texture_UAV(5)
         };
         m_BindingLayout = GetDevice()->createBindingLayout(globalBindingLayoutDesc);
 
@@ -1064,16 +1127,6 @@ public:
         m_CommandList->open();
 
         CreateAccelStructs(m_CommandList);
-
-        std::filesystem::path blueNoisePath = app::GetDirectoryWithExecutable().parent_path() / "media/bluenoise/LDR_RGBA_0.png";
-        std::shared_ptr<engine::LoadedTexture> blueNoise = m_TextureCache->LoadTextureFromFile(
-            blueNoisePath, false, m_CommonPasses.get(), m_CommandList);
-        if (!blueNoise || !blueNoise->texture)
-        {
-            log::fatal("Failed to load blue noise texture '%s'", blueNoisePath.generic_string().c_str());
-            return false;
-        }
-        m_BlueNoiseTexture = blueNoise->texture;
 
         m_CommandList->close();
         GetDevice()->executeCommandList(m_CommandList);
@@ -1383,22 +1436,28 @@ public:
         m_AmbientOcclusion = nullptr;
         m_DirectBuffer = nullptr;
         m_VisBuffer = nullptr;
-        m_DenoiseBuffer[0] = nullptr;
-        m_DenoiseBuffer[1] = nullptr;
+        m_GeomNormal = nullptr;
+        m_ReprojMap = nullptr;
+        m_ShadowMask = nullptr;
+        m_TileMeta = nullptr;
+        for (int i = 0; i < 3; i++)
+            m_DenoiseBuffer[i] = nullptr;
         m_SsaoPass.reset();
+        m_ReprojectBindingSet[0] = nullptr;
+        m_ReprojectBindingSet[1] = nullptr;
+        m_BitpackBindingSet = nullptr;
         m_TemporalBindingSet[0] = nullptr;
         m_TemporalBindingSet[1] = nullptr;
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < 3; i++)
             m_DenoiseBindingSet[i] = nullptr;
         m_CompositeBindingSet = nullptr;
+        m_CompositeNoDenoiseBindingSet = nullptr;
         for (int i = 0; i < 2; i++)
         {
-            m_VisHistory[i] = nullptr;
             m_DepthHistory[i] = nullptr;
-            m_NormalHistory[i] = nullptr;
+            m_Moments[i] = nullptr;
         }
-        m_BindingSet[0] = nullptr;
-        m_BindingSet[1] = nullptr;
+        m_BindingSet = nullptr;
         m_HistoryIndex = 0;
         m_HasPrevViewProj = false;
         m_HdrFramebuffer.reset();
@@ -1465,9 +1524,15 @@ public:
             m_VisBuffer = GetDevice()->createTexture(gbufferDesc);
 
             gbufferDesc.format = nvrhi::Format::RGBA16_FLOAT;
-            for (int i = 0; i < 2; i++)
+            gbufferDesc.debugName = "GeomNormal";
+            m_GeomNormal = GetDevice()->createTexture(gbufferDesc);
+
+            gbufferDesc.debugName = "ReprojMap";
+            m_ReprojMap = GetDevice()->createTexture(gbufferDesc);
+
+            for (int i = 0; i < 3; i++)
             {
-                gbufferDesc.debugName = i == 0 ? "DenoiseBuffer0" : "DenoiseBuffer1";
+                gbufferDesc.debugName = "DenoiseBuffer";
                 m_DenoiseBuffer[i] = GetDevice()->createTexture(gbufferDesc);
             }
 
@@ -1477,44 +1542,51 @@ public:
             historyDesc.initialState = nvrhi::ResourceStates::UnorderedAccess;
             for (int i = 0; i < 2; i++)
             {
-                historyDesc.format = nvrhi::Format::RG16_FLOAT;
-                historyDesc.debugName = i == 0 ? "VisHistory0" : "VisHistory1";
-                m_VisHistory[i] = GetDevice()->createTexture(historyDesc);
-
                 historyDesc.format = nvrhi::Format::R32_FLOAT;
                 historyDesc.debugName = i == 0 ? "DepthHistory0" : "DepthHistory1";
                 m_DepthHistory[i] = GetDevice()->createTexture(historyDesc);
 
-                historyDesc.format = nvrhi::Format::RGBA16_FLOAT;
-                historyDesc.debugName = i == 0 ? "NormalHistory0" : "NormalHistory1";
-                m_NormalHistory[i] = GetDevice()->createTexture(historyDesc);
+                historyDesc.format = nvrhi::Format::RGBA32_FLOAT;
+                historyDesc.debugName = i == 0 ? "Moments0" : "Moments1";
+                m_Moments[i] = GetDevice()->createTexture(historyDesc);
             }
+
+            const uint32_t tilesX = dm::div_ceil(fbinfo.width, 8);
+            const uint32_t maskTilesY = dm::div_ceil(fbinfo.height, 4);
+            const uint32_t metaTilesY = dm::div_ceil(fbinfo.height, 8);
+
+            nvrhi::TextureDesc tileDesc = historyDesc;
+            tileDesc.format = nvrhi::Format::R32_UINT;
+            tileDesc.width = tilesX;
+            tileDesc.height = maskTilesY;
+            tileDesc.debugName = "ShadowMask";
+            m_ShadowMask = GetDevice()->createTexture(tileDesc);
+
+            tileDesc.height = metaTilesY;
+            tileDesc.debugName = "TileMeta";
+            m_TileMeta = GetDevice()->createTexture(tileDesc);
 
             m_HistoryIndex = 0;
             m_HasPrevViewProj = false;
 
-            for (int i = 0; i < 2; i++)
-            {
-                nvrhi::BindingSetDesc bindingSetDesc;
-                bindingSetDesc.bindings = {
-                    nvrhi::BindingSetItem::ConstantBuffer(0, m_ConstantBuffer),
-                    nvrhi::BindingSetItem::ConstantBuffer(1, m_SkyCB),
-                    nvrhi::BindingSetItem::ConstantBuffer(2, m_FrameCB),
-                    nvrhi::BindingSetItem::RayTracingAccelStruct(0, m_TopLevelAS),
-                    nvrhi::BindingSetItem::StructuredBuffer_SRV(1, m_Scene->GetInstanceBuffer()),
-                    nvrhi::BindingSetItem::StructuredBuffer_SRV(2, m_Scene->GetGeometryBuffer()),
-                    nvrhi::BindingSetItem::StructuredBuffer_SRV(3, m_Scene->GetMaterialBuffer()),
-                    nvrhi::BindingSetItem::Texture_SRV(4, m_BlueNoiseTexture),
-                    nvrhi::BindingSetItem::Texture_SRV(5, m_VisHistory[1 - i]),
-                    nvrhi::BindingSetItem::Sampler(0, m_CommonPasses->m_AnisotropicWrapSampler),
-                    nvrhi::BindingSetItem::Texture_UAV(0, m_ColorBuffer),
-                    nvrhi::BindingSetItem::Texture_UAV(1, m_GBufferDepth),
-                    nvrhi::BindingSetItem::Texture_UAV(2, m_GBufferNormal),
-                    nvrhi::BindingSetItem::Texture_UAV(3, m_DirectBuffer),
-                    nvrhi::BindingSetItem::Texture_UAV(4, m_VisBuffer)
-                };
-                m_BindingSet[i] = GetDevice()->createBindingSet(bindingSetDesc, m_BindingLayout);
-            }
+            nvrhi::BindingSetDesc bindingSetDesc;
+            bindingSetDesc.bindings = {
+                nvrhi::BindingSetItem::ConstantBuffer(0, m_ConstantBuffer),
+                nvrhi::BindingSetItem::ConstantBuffer(1, m_SkyCB),
+                nvrhi::BindingSetItem::ConstantBuffer(2, m_FrameCB),
+                nvrhi::BindingSetItem::RayTracingAccelStruct(0, m_TopLevelAS),
+                nvrhi::BindingSetItem::StructuredBuffer_SRV(1, m_Scene->GetInstanceBuffer()),
+                nvrhi::BindingSetItem::StructuredBuffer_SRV(2, m_Scene->GetGeometryBuffer()),
+                nvrhi::BindingSetItem::StructuredBuffer_SRV(3, m_Scene->GetMaterialBuffer()),
+                nvrhi::BindingSetItem::Sampler(0, m_CommonPasses->m_AnisotropicWrapSampler),
+                nvrhi::BindingSetItem::Texture_UAV(0, m_ColorBuffer),
+                nvrhi::BindingSetItem::Texture_UAV(1, m_GBufferDepth),
+                nvrhi::BindingSetItem::Texture_UAV(2, m_GBufferNormal),
+                nvrhi::BindingSetItem::Texture_UAV(3, m_DirectBuffer),
+                nvrhi::BindingSetItem::Texture_UAV(4, m_VisBuffer),
+                nvrhi::BindingSetItem::Texture_UAV(5, m_GeomNormal)
+            };
+            m_BindingSet = GetDevice()->createBindingSet(bindingSetDesc, m_BindingLayout);
 
             render::SsaoPass::CreateParameters ssaoCreateParams;
             ssaoCreateParams.dimensions = dm::int2(fbinfo.width, fbinfo.height);
@@ -1531,32 +1603,56 @@ public:
 
             for (int i = 0; i < 2; i++)
             {
+                nvrhi::BindingSetDesc reprojectSetDesc;
+                reprojectSetDesc.bindings = {
+                    nvrhi::BindingSetItem::ConstantBuffer(0, m_ReprojectCB),
+                    nvrhi::BindingSetItem::Texture_SRV(0, m_GBufferDepth),
+                    nvrhi::BindingSetItem::Texture_SRV(1, m_GeomNormal),
+                    nvrhi::BindingSetItem::Texture_SRV(2, m_DepthHistory[1 - i]),
+                    nvrhi::BindingSetItem::Texture_UAV(0, m_ReprojMap),
+                    nvrhi::BindingSetItem::Texture_UAV(1, m_DepthHistory[i])
+                };
+                m_ReprojectBindingSet[i] = GetDevice()->createBindingSet(reprojectSetDesc, m_ReprojectLayout);
+
                 nvrhi::BindingSetDesc temporalSetDesc;
                 temporalSetDesc.bindings = {
                     nvrhi::BindingSetItem::ConstantBuffer(0, m_TemporalCB),
                     nvrhi::BindingSetItem::Texture_SRV(0, m_VisBuffer),
-                    nvrhi::BindingSetItem::Texture_SRV(1, m_GBufferDepth),
-                    nvrhi::BindingSetItem::Texture_SRV(2, m_GBufferNormal),
-                    nvrhi::BindingSetItem::Texture_SRV(3, m_VisHistory[1 - i]),
-                    nvrhi::BindingSetItem::Texture_SRV(4, m_DepthHistory[1 - i]),
-                    nvrhi::BindingSetItem::Texture_SRV(5, m_NormalHistory[1 - i]),
-                    nvrhi::BindingSetItem::Texture_UAV(0, m_DenoiseBuffer[0]),
-                    nvrhi::BindingSetItem::Texture_UAV(1, m_VisHistory[i]),
-                    nvrhi::BindingSetItem::Texture_UAV(2, m_DepthHistory[i]),
-                    nvrhi::BindingSetItem::Texture_UAV(3, m_NormalHistory[i])
+                    nvrhi::BindingSetItem::Texture_SRV(1, m_ShadowMask),
+                    nvrhi::BindingSetItem::Texture_SRV(2, m_Moments[1 - i]),
+                    nvrhi::BindingSetItem::Texture_SRV(3, m_DenoiseBuffer[1]),
+                    nvrhi::BindingSetItem::Texture_SRV(4, m_ReprojMap),
+                    nvrhi::BindingSetItem::Texture_SRV(5, m_GBufferDepth),
+                    nvrhi::BindingSetItem::Texture_SRV(6, m_GeomNormal),
+                    nvrhi::BindingSetItem::Texture_SRV(7, m_DepthHistory[1 - i]),
+                    nvrhi::BindingSetItem::Texture_UAV(0, m_Moments[i]),
+                    nvrhi::BindingSetItem::Texture_UAV(1, m_DenoiseBuffer[0]),
+                    nvrhi::BindingSetItem::Texture_UAV(2, m_TileMeta),
+                    nvrhi::BindingSetItem::Sampler(0, m_CommonPasses->m_LinearClampSampler)
                 };
                 m_TemporalBindingSet[i] = GetDevice()->createBindingSet(temporalSetDesc, m_TemporalLayout);
             }
 
-            for (int pass = 0; pass < 4; pass++)
+            nvrhi::BindingSetDesc bitpackSetDesc;
+            bitpackSetDesc.bindings = {
+                nvrhi::BindingSetItem::ConstantBuffer(0, m_BitpackCB),
+                nvrhi::BindingSetItem::Texture_SRV(0, m_VisBuffer),
+                nvrhi::BindingSetItem::Texture_UAV(0, m_ShadowMask)
+            };
+            m_BitpackBindingSet = GetDevice()->createBindingSet(bitpackSetDesc, m_BitpackLayout);
+
+            const int spatialSource[3] = { 0, 1, 2 };
+            const int spatialTarget[3] = { 1, 2, 0 };
+            for (int pass = 0; pass < 3; pass++)
             {
                 nvrhi::BindingSetDesc denoiseSetDesc;
                 denoiseSetDesc.bindings = {
                     nvrhi::BindingSetItem::ConstantBuffer(0, m_AtrousCB[pass]),
-                    nvrhi::BindingSetItem::Texture_SRV(0, m_DenoiseBuffer[pass & 1]),
-                    nvrhi::BindingSetItem::Texture_SRV(1, m_GBufferDepth),
-                    nvrhi::BindingSetItem::Texture_SRV(2, m_GBufferNormal),
-                    nvrhi::BindingSetItem::Texture_UAV(0, m_DenoiseBuffer[1 - (pass & 1)])
+                    nvrhi::BindingSetItem::Texture_SRV(0, m_DenoiseBuffer[spatialSource[pass]]),
+                    nvrhi::BindingSetItem::Texture_SRV(1, m_TileMeta),
+                    nvrhi::BindingSetItem::Texture_SRV(2, m_GeomNormal),
+                    nvrhi::BindingSetItem::Texture_SRV(3, m_GBufferDepth),
+                    nvrhi::BindingSetItem::Texture_UAV(0, m_DenoiseBuffer[spatialTarget[pass]])
                 };
                 m_DenoiseBindingSet[pass] = GetDevice()->createBindingSet(denoiseSetDesc, m_DenoiseLayout);
             }
@@ -1572,6 +1668,18 @@ public:
                 nvrhi::BindingSetItem::Texture_UAV(0, m_ColorBuffer)
             };
             m_CompositeBindingSet = GetDevice()->createBindingSet(compositeSetDesc, m_CompositeLayout);
+
+            nvrhi::BindingSetDesc compositeNoDenoiseSetDesc;
+            compositeNoDenoiseSetDesc.bindings = {
+                nvrhi::BindingSetItem::ConstantBuffer(0, m_CompositeCB),
+                nvrhi::BindingSetItem::Texture_SRV(0, m_AmbientOcclusion),
+                nvrhi::BindingSetItem::Texture_SRV(1, m_GBufferDepth),
+                nvrhi::BindingSetItem::Texture_SRV(2, m_DirectBuffer),
+                nvrhi::BindingSetItem::Texture_SRV(3, m_VisBuffer),
+                nvrhi::BindingSetItem::Texture_SRV(4, m_VisBuffer),
+                nvrhi::BindingSetItem::Texture_UAV(0, m_ColorBuffer)
+            };
+            m_CompositeNoDenoiseBindingSet = GetDevice()->createBindingSet(compositeNoDenoiseSetDesc, m_CompositeLayout);
 
             if (m_EnableCmaa2)
             {
@@ -1644,33 +1752,37 @@ public:
         frameConstants.pad0 = m_HasPrevViewProj ? 1u : 0u;
         m_CommandList->writeBuffer(m_FrameCB, &frameConstants, sizeof(frameConstants));
 
-        DenoiseConstants denoiseConstants = {};
-        m_View.FillPlanarViewConstants(denoiseConstants.view);
-        denoiseConstants.prevViewProj = m_HasPrevViewProj ? m_PrevViewProj : viewProj;
-        denoiseConstants.clipToView = dm::float2(
+        PlanarViewConstants viewConstants = {};
+        m_View.FillPlanarViewConstants(viewConstants);
+
+        ShadowDenoiseConstants shadowConstants = {};
+        shadowConstants.matClipToView = viewConstants.matClipToView;
+        shadowConstants.matViewToWorld = viewConstants.matViewToWorld;
+        shadowConstants.matClipToWorld = viewConstants.matClipToWorld;
+        shadowConstants.prevViewProj = m_HasPrevViewProj ? m_PrevViewProj : viewProj;
+        shadowConstants.prevClipToView = m_HasPrevViewProj ? m_PrevClipToView : viewConstants.matClipToView;
+        shadowConstants.texSize = dm::float4(
+            float(fbinfo.width), float(fbinfo.height),
+            1.f / float(fbinfo.width), 1.f / float(fbinfo.height));
+        shadowConstants.clipToView = dm::float4(
             projection[2].w / projection[0].x,
-            projection[2].w / projection[1].y);
-        denoiseConstants.blendFactor = 0.05f;
-        denoiseConstants.clampSigma = 2.0f;
-        denoiseConstants.historySupport = 0.35f;
-        denoiseConstants.temporalActive = m_HasPrevViewProj ? 1.0f : 0.0f;
-        denoiseConstants.initialVarianceScale = 0.125f;
-        denoiseConstants.temporalDepthTolerance = 0.02f;
-        denoiseConstants.depthThresholdScale = 4.0f;
-        denoiseConstants.linearDepthTolerance = 0.005f;
-        denoiseConstants.normalPower = 32.0f;
-        denoiseConstants.luminanceSigma = 4.0f;
-        denoiseConstants.spatialSigma = 1.5f;
-        denoiseConstants.minLuminanceSigma = 0.15f;
+            projection[2].w / projection[1].y, 0.f, 0.f);
+        shadowConstants.misc = dm::float4(
+            float(GetFrameIndex()),
+            m_HasPrevViewProj ? 0.f : 1.f,
+            0.01f,
+            0.001f * (1080.f / float(fbinfo.height)));
+        shadowConstants.filter = dm::float4(1.f, 0.f, 0.f, 0.f);
 
         m_PrevViewProj = viewProj;
+        m_PrevClipToView = viewConstants.matClipToView;
         m_HasPrevViewProj = true;
 
         if (m_RayPipeline)
         {
             nvrhi::rt::State state;
             state.shaderTable = m_ShaderTable;
-            state.bindings = { m_BindingSet[m_HistoryIndex], m_DescriptorTable->GetDescriptorTable() };
+            state.bindings = { m_BindingSet, m_DescriptorTable->GetDescriptorTable() };
             m_CommandList->setRayTracingState(state);
 
             nvrhi::rt::DispatchRaysArguments args;
@@ -1682,7 +1794,7 @@ public:
         {
             nvrhi::ComputeState state;
             state.pipeline = m_ComputePipeline;
-            state.bindings = { m_BindingSet[m_HistoryIndex], m_DescriptorTable->GetDescriptorTable() };
+            state.bindings = { m_BindingSet, m_DescriptorTable->GetDescriptorTable() };
             m_CommandList->setComputeState(state);
 
             m_CommandList->dispatch(
@@ -1700,14 +1812,28 @@ public:
 
             const uint32_t passWidth = dm::div_ceil(fbinfo.width, 8);
             const uint32_t passHeight = dm::div_ceil(fbinfo.height, 8);
+            const uint32_t tilesX = dm::div_ceil(fbinfo.width, 8);
+            const uint32_t maskTilesY = dm::div_ceil(fbinfo.height, 4);
 
-            bool temporalRan = false;
+            bool denoiseRan = false;
 
-            if (m_EnableShadowDenoise && m_TemporalPipeline && m_TemporalBindingSet[m_HistoryIndex])
+            if (m_EnableShadowDenoise && m_ReprojectPipeline && m_BitpackPipeline && m_TemporalPipeline && m_DenoisePipeline)
             {
-                denoiseConstants.stepSize = 1.0f;
-                m_CommandList->writeBuffer(m_TemporalCB, &denoiseConstants, sizeof(denoiseConstants));
+                m_CommandList->writeBuffer(m_ReprojectCB, &shadowConstants, sizeof(shadowConstants));
+                nvrhi::ComputeState reprojectState;
+                reprojectState.pipeline = m_ReprojectPipeline;
+                reprojectState.bindings = { m_ReprojectBindingSet[m_HistoryIndex] };
+                m_CommandList->setComputeState(reprojectState);
+                m_CommandList->dispatch(passWidth, passHeight, 1);
 
+                m_CommandList->writeBuffer(m_BitpackCB, &shadowConstants, sizeof(shadowConstants));
+                nvrhi::ComputeState bitpackState;
+                bitpackState.pipeline = m_BitpackPipeline;
+                bitpackState.bindings = { m_BitpackBindingSet };
+                m_CommandList->setComputeState(bitpackState);
+                m_CommandList->dispatch(dm::div_ceil(tilesX, 4), dm::div_ceil(maskTilesY, 4), 1);
+
+                m_CommandList->writeBuffer(m_TemporalCB, &shadowConstants, sizeof(shadowConstants));
                 nvrhi::ComputeState temporalState;
                 temporalState.pipeline = m_TemporalPipeline;
                 temporalState.bindings = { m_TemporalBindingSet[m_HistoryIndex] };
@@ -1715,15 +1841,11 @@ public:
                 m_CommandList->dispatch(passWidth, passHeight, 1);
 
                 m_HistoryIndex = 1 - m_HistoryIndex;
-                temporalRan = true;
-            }
 
-            if (m_EnableShadowDenoise && temporalRan && m_DenoisePipeline)
-            {
-                for (int pass = 0; pass < 4; pass++)
+                for (int pass = 0; pass < 3; pass++)
                 {
-                    denoiseConstants.stepSize = float(1 << pass);
-                    m_CommandList->writeBuffer(m_AtrousCB[pass], &denoiseConstants, sizeof(denoiseConstants));
+                    shadowConstants.filter.x = float(1 << pass);
+                    m_CommandList->writeBuffer(m_AtrousCB[pass], &shadowConstants, sizeof(shadowConstants));
 
                     nvrhi::ComputeState denoiseState;
                     denoiseState.pipeline = m_DenoisePipeline;
@@ -1731,11 +1853,13 @@ public:
                     m_CommandList->setComputeState(denoiseState);
                     m_CommandList->dispatch(passWidth, passHeight, 1);
                 }
+
+                denoiseRan = true;
             }
 
             nvrhi::ComputeState compositeState;
             compositeState.pipeline = m_CompositePipeline;
-            compositeState.bindings = { m_CompositeBindingSet };
+            compositeState.bindings = { denoiseRan ? m_CompositeBindingSet : m_CompositeNoDenoiseBindingSet };
             m_CommandList->setComputeState(compositeState);
             m_CommandList->dispatch(passWidth, passHeight, 1);
         }
