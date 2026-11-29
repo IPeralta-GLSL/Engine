@@ -351,13 +351,22 @@ void FFX_DNSR_Shadows_TileClassification(uint group_index, uint2 gid)
 
     float depth = FFX_DNSR_Shadows_ReadDepth(did);
     //const float2 velocity = FFX_DNSR_Shadows_GetClosestVelocity(did.xy, depth); // Must happen before we deactivate lanes
-    const float4 reproj = reprojection_tex[did.xy];
     const float local_neighborhood = FFX_DNSR_Shadows_ComputeLocalNeighborhood(did, gtid);
 
     const float2 texel_size = FFX_DNSR_Shadows_GetInvBufferDimensions();
     const float2 uv = (did.xy + 0.5f) * texel_size;
-    //const float2 history_uv = uv - velocity;
-    const float2 history_uv = uv + reproj.xy;
+    const float2 ndc = (2.0f * uv - 1.0f) * float2(1.0f, -1.0f);
+    const float3 viewPos = float3(ndc * g_Shadow.clipToView.xy * depth, depth);
+    const float4 worldPos = mul(float4(viewPos, 1.0f), g_Shadow.matViewToWorld);
+    const float4 prevClip = mul(worldPos, g_Shadow.prevViewProj);
+    float2 history_uv = uv;
+    bool reproj_in_range = false;
+    if (prevClip.w > 0.0f)
+    {
+        const float2 prevNdc = prevClip.xy / prevClip.w;
+        history_uv = prevNdc * float2(0.5f, -0.5f) + 0.5f;
+        reproj_in_range = all(history_uv > 0.0f) && all(history_uv < 1.0f);
+    }
     const int2 history_pos = history_uv * FFX_DNSR_Shadows_GetBufferDimensions();
 
     const uint2 tile_index = FFX_DNSR_Shadows_GetTileIndexFromPixelPosition(did);
@@ -378,15 +387,18 @@ void FFX_DNSR_Shadows_TileClassification(uint group_index, uint2 gid)
         #endif
 
 
-        const uint quad_reproj_valid_packed = uint(reproj.z * 15.0 + 0.5);
-        const float4 quad_reproj_valid = (quad_reproj_valid_packed & uint4(1, 2, 4, 8)) != 0;
-
         float4 previous_moments;
 
         // Perform moments and variance calculations
         {
-            //bool is_disoccluded = FFX_DNSR_Shadows_IsDisoccluded(did, depth, velocity);
-            bool is_disoccluded = dot(quad_reproj_valid, 1.0.xxxx) < 4.0;
+            const float3 normal_vs = FFX_DNSR_Shadows_ReadNormals(did);
+            const float3 view_dir = normalize(-viewPos);
+            float z_alignment = 1.0f - dot(view_dir, normal_vs);
+            z_alignment = pow(z_alignment, 8.0f);
+            const float previous_depth = t_PrevDepth.Load(int3(history_pos, 0));
+            const float depth_difference = abs(previous_depth - depth) / max(depth, 1e-4f);
+            const float depth_tolerance = lerp(1e-2f, 1e-1f, z_alignment);
+            bool is_disoccluded = !reproj_in_range || (previous_depth <= 0.0f) || (depth_difference >= depth_tolerance);
             previous_moments = select(is_disoccluded, float4(0.0f, 0.0f, 0.0f, 0.0f) // Can't trust previous moments on disocclusion
                 , FFX_DNSR_Shadows_ReadPreviousMomentsBuffer(history_uv));
 
