@@ -235,7 +235,7 @@ void main(
     float clampingFactor = g_TemporalAA.clampingFactor;
     float newFrameWeight = g_TemporalAA.newFrameWeight;
     float historyClampRelax = 0;
-    if (g_TemporalAA.useHistoryClampRelax)
+    if (g_TemporalAA.useHistoryClampRelax != 0)
     {
         // Simple 4-tap 16ish-pixel blur; historyClampRelax is 0 where there's no 'relax' and 1 when there's
         // 'full relax'; for no blur just use 'historyClampRelax = t_HistoryClampRelaxMask[outputPixelPosition];'

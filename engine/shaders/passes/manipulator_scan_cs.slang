@@ -40,7 +40,7 @@ struct ScanKey
     
     uint packed;
 
-    void encode(uint distSq, uint widget) { packed = (distSq << kWidgetBits) | widget; }     
+    [mutating] void encode(uint distSq, uint widget) { packed = (distSq << kWidgetBits) | widget; }     
 
     bool empty() { return packed == kEmpty; }
     uint widget() { return packed & ((1u << kWidgetBits) - 1u); }

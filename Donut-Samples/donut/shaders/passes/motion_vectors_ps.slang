@@ -22,40 +22,50 @@
 
 #pragma pack_matrix(row_major)
 
-#include <donut/shaders/bloom_cb.h>
+#include <donut/shaders/taa_cb.h>
 
-cbuffer c_Bloom : register(b0)
+cbuffer c_TemporalAA : register(b0)
 {
-    BloomConstants g_Bloom;
+    TemporalAntiAliasingConstants g_TemporalAA;
 };
 
-SamplerState s_Sampler : register(s0);
-Texture2D<float4> t_Src : register(t0);
-
-float square(float x) { return x * x; }
+Texture2D<float> t_GBufferDepth : register(t0);
+#if USE_STENCIL
+Texture2D<uint2> t_GBufferStencil : register(t1);
+#endif
 
 void main(
-    in float4 pos : SV_Position,
-    in float2 uv : UV,
-    out float4 o_rgba : SV_Target
+    in float4 i_position : SV_Position,
+    in float2 i_uv : UV,
+    out float4 o_color : SV_Target0
 )
 {
-    float3 result = t_Src[pos.xy].rgb;
+    o_color = 0;
 
-    for (float x = 1; x < g_Bloom.numSamples; x += 2)
-    {
-        float w1 = exp(square(x) * g_Bloom.argumentScale);
-        float w2 = exp(square(x + 1) * g_Bloom.argumentScale);
+#if USE_STENCIL
+    uint stencil = t_GBufferStencil[uint2(i_position.xy)].y;
+    if ((stencil & g_TemporalAA.stencilMask) == g_TemporalAA.stencilMask)
+        discard;
+#endif
+    float depth = t_GBufferDepth[uint2(i_position.xy)].x;
+    
+    float4 clipPos;
+    clipPos.x = i_uv.x * 2 - 1;
+    clipPos.y = 1 - i_uv.y * 2;
+    clipPos.z = depth;
+    clipPos.w = 1;
 
-        float w12 = w1 + w2;
-        float p = w2 / w12;
-        float2 offset = g_Bloom.pixstep * (x + p);
+    float4 prevClipPos = mul(clipPos, g_TemporalAA.reprojectionMatrix);
 
-        result += t_Src.SampleLevel(s_Sampler, uv + offset, 0).rgb * w12;
-        result += t_Src.SampleLevel(s_Sampler, uv - offset, 0).rgb * w12;
-    }
+    if (prevClipPos.w <= 0)
+        return;
+    
+    prevClipPos.xyz /= prevClipPos.w;
+    float2 prevUV;
+    prevUV.x = 0.5 + prevClipPos.x * 0.5;
+    prevUV.y = 0.5 - prevClipPos.y * 0.5;
 
-    result *= g_Bloom.normalizationScale;
+    float2 prevWindowPos = prevUV * g_TemporalAA.inputViewSize + g_TemporalAA.inputViewOrigin;
 
-    o_rgba = float4(result, 1.0);
+    o_color.xy = prevWindowPos.xy - i_position.xy;
 }

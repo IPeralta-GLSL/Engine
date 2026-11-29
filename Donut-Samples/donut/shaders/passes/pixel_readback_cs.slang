@@ -37,5 +37,9 @@ RWBuffer<TYPE> u_Dest : register(u0);
 [numthreads(1, 1, 1)]
 void main()
 {
+#if INPUT_MSAA
+    u_Dest[0] = t_Source.Load(g_PixelReadback.pixelPosition.xy, 0);
+#else
     u_Dest[0] = t_Source[g_PixelReadback.pixelPosition.xy];
+#endif
 }

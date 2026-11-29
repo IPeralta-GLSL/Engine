@@ -46,16 +46,16 @@ void main(in uint i_globalIdx : SV_DispatchThreadID)
 	float2 texCoord1 = 0;
 	float2 texCoord2 = 0;
 
-	if (g_Const.flags & SkinningFlag_Normals)
+	if ((g_Const.flags & SkinningFlag_Normals) != 0)
 		normal = Unpack_RGBA8_SNORM(t_VertexBuffer.Load(i_globalIdx * c_SizeOfNormal + g_Const.inputNormalOffset));
 
-	if (g_Const.flags & SkinningFlag_Tangents)
+	if ((g_Const.flags & SkinningFlag_Tangents) != 0)
 		tangent = Unpack_RGBA8_SNORM(t_VertexBuffer.Load(i_globalIdx * c_SizeOfNormal + g_Const.inputTangentOffset));
 
-	if (g_Const.flags & SkinningFlag_TexCoord1)
+	if ((g_Const.flags & SkinningFlag_TexCoord1) != 0)
 		texCoord1 = asfloat(t_VertexBuffer.Load2(i_globalIdx * c_SizeOfTexcoord + g_Const.inputTexCoord1Offset));
 
-	if (g_Const.flags & SkinningFlag_TexCoord2)
+	if ((g_Const.flags & SkinningFlag_TexCoord2) != 0)
 		texCoord2 = asfloat(t_VertexBuffer.Load2(i_globalIdx * c_SizeOfTexcoord + g_Const.inputTexCoord2Offset));
 
 	uint2 jointIndicesPacked = t_VertexBuffer.Load2(i_globalIdx * c_SizeOfJointIndices + g_Const.inputJointIndexOffset);
@@ -85,7 +85,7 @@ void main(in uint i_globalIdx : SV_DispatchThreadID)
 	tangent.xyz = normalize(mul(float4(tangent.xyz, 0.0), jointMatrix).xyz);
 
 	float3 prevPosition;
-	if (g_Const.flags & SkinningFlag_FirstFrame) 
+	if ((g_Const.flags & SkinningFlag_FirstFrame) != 0) 
 		prevPosition = position;
 	else
 		prevPosition = asfloat(u_VertexBuffer.Load3(i_globalIdx * c_SizeOfPosition + g_Const.outputPositionOffset));
@@ -93,15 +93,15 @@ void main(in uint i_globalIdx : SV_DispatchThreadID)
 
 	u_VertexBuffer.Store3(i_globalIdx * c_SizeOfPosition + g_Const.outputPositionOffset, asuint(position));
 	
-	if (g_Const.flags & SkinningFlag_Normals)
+	if ((g_Const.flags & SkinningFlag_Normals) != 0)
 		u_VertexBuffer.Store(i_globalIdx * c_SizeOfNormal + g_Const.outputNormalOffset, Pack_RGBA8_SNORM(normal));
 	
-	if (g_Const.flags & SkinningFlag_Tangents)
+	if ((g_Const.flags & SkinningFlag_Tangents) != 0)
 		u_VertexBuffer.Store(i_globalIdx * c_SizeOfNormal + g_Const.outputTangentOffset, Pack_RGBA8_SNORM(tangent));
 	
-	if (g_Const.flags & SkinningFlag_TexCoord1)
+	if ((g_Const.flags & SkinningFlag_TexCoord1) != 0)
 		u_VertexBuffer.Store2(i_globalIdx * c_SizeOfTexcoord + g_Const.outputTexCoord1Offset, asuint(texCoord1));
 
-	if (g_Const.flags & SkinningFlag_TexCoord2)
+	if ((g_Const.flags & SkinningFlag_TexCoord2) != 0)
 		u_VertexBuffer.Store2(i_globalIdx * c_SizeOfTexcoord + g_Const.outputTexCoord2Offset, asuint(texCoord2));
 }

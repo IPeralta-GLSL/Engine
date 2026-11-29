@@ -21,7 +21,7 @@
 
 
 include(../../donut/compileshaders.cmake)
-file(GLOB shaders "*.hlsl")
+file(GLOB shaders "*.slang")
 file(GLOB sources "*.cpp" "*.h")
 
 set(project shader_specializations)
@@ -34,7 +34,7 @@ threshold_compile_shaders(
     FOLDER ${folder}
     SPIRV_SLANG ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/shaders/${project}/spirv
     SOURCES ${shaders}
-    SHADERMAKE_OPTIONS "--slangHLSL"
+    SHADERMAKE_OPTIONS "-X -unscoped-enum"
 )
 
 add_executable(${project} WIN32 ${sources})

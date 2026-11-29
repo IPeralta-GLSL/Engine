@@ -78,7 +78,7 @@ bool widget_is_interactive(uint widget_id)
 uint get_widget_color_index(uint widget_id)
 {
     uint color_index = (g_Manip.selectedWidget == widget_id) ? widget_selected_color : widget_colors[widget_id];
-    if (!g_Manip.isDragging && widget_is_interactive(widget_id) && widget_is_hovered(widget_id))
+    if ((g_Manip.isDragging == 0) && widget_is_interactive(widget_id) && widget_is_hovered(widget_id))
         color_index = widget_hovered_color;
     return color_index;
 }
@@ -156,7 +156,7 @@ float compute_screen_scale()
 
 bool is_widget_visible(uint widget)
 {
-    if (!g_Manip.isDragging)
+    if (g_Manip.isDragging == 0)
         return true;
     uint selected = g_Manip.selectedWidget;
     if (is_axis_widget(selected))
@@ -435,7 +435,7 @@ void emit_billboard_circle_segment(inout ManipulatorStream stream, uint segment,
 // Geometry Shader
 
 [maxvertexcount(MAXVERTS)]
-void gs_main(point float4 input[1] : SV_Position, uint primId : SV_PrimitiveID, inout ManipulatorStream stream)
+void gs_main(point float4 input[1] : POSITION, uint primId : SV_PrimitiveID, inout ManipulatorStream stream)
 {
     float manip_scale = compute_screen_scale();
     uint num = g_Manip.numSegments;
@@ -562,7 +562,7 @@ float4 ps_main(PSIn i) : SV_Target0
 #if MANIP_MODE == 2
     color_index = get_widget_color_index(i.widgetId);
 #else
-    if (!g_Manip.isDragging)
+    if (g_Manip.isDragging == 0)
         color_index = get_widget_color_index(i.widgetId);
 #endif
     float3 widget_color = color_table[color_index];

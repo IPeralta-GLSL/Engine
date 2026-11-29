@@ -88,9 +88,9 @@ void main(
 	out float4 o_rgba : SV_Target)
 {
 #if SOURCE_ARRAY
-    float4 HdrColor = t_Source[uint3(pos.xy, g_ToneMapping.sourceSlice)];
+    float4 HdrColor = t_Source[uint3(uint2(pos.xy), g_ToneMapping.sourceSlice)];
 #else
-    float4 HdrColor = t_Source[pos.xy];
+    float4 HdrColor = t_Source[uint2(pos.xy)];
 #endif
     o_rgba.rgb = ConvertToLDR(HdrColor.rgb);
     o_rgba.a = HdrColor.a;

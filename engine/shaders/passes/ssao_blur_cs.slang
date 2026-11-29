@@ -88,7 +88,7 @@ void main(uint2 groupId : SV_GroupID, uint2 threadId : SV_GroupThreadID, uint2 g
 
         float4 depths = t_DeinterleavedDepth.GatherRed(s_Point, float3(UV, slice), int2(0, 0));
 #if DIRECTIONAL_OCCLUSION
-        int3 deinterleavedPixelPos = int3((pixelPos >> 2) - 1, slice);
+        int3 deinterleavedPixelPos = int3((pixelPos >> 2) - 1, int(slice));
         float4 occlusion_00 = t_DeinterleavedSSAO[deinterleavedPixelPos + int3(0, 0, 0)];
         float4 occlusion_10 = t_DeinterleavedSSAO[deinterleavedPixelPos + int3(1, 0, 0)];
         float4 occlusion_01 = t_DeinterleavedSSAO[deinterleavedPixelPos + int3(0, 1, 0)];

@@ -21,7 +21,7 @@
 
 
 include(../../donut/compileshaders.cmake)
-file(GLOB shaders "*.hlsl")
+file(GLOB shaders "*.slang")
 file(GLOB sources "*.cpp" "*.h")
 
 set(project aftermath_sample)
@@ -36,7 +36,7 @@ threshold_compile_shaders_all_platforms(
     SLANG
 # applications using Aftermath need to set the --embedPDB option when compiling shaders
 # without it, NSight will not be able to resolve back to original source (only to shader IL)
-    SHADERMAKE_OPTIONS "--embedPDB --slangHLSL"
+    SHADERMAKE_OPTIONS "--embedPDB -X -unscoped-enum"
 )
 
 add_executable(${project} WIN32 ${sources})

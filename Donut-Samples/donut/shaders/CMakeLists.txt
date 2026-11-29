@@ -23,8 +23,8 @@
 include(../compileshaders.cmake)
 
 file(GLOB threshold_shaders
-	"*.hlsl"
-	"passes/*.hlsl"
+	"*.slang"
+	"passes/*.slang"
 	"../include/donut/shaders/*.hlsli"
 	"../include/donut/shaders/*.h"
 )
@@ -91,6 +91,8 @@ if(DONUT_WITH_AFTERMATH OR DONUT_EMBED_SHADER_PDBS)
     set(shadermake_options --embedPDB)
 endif()
 
+set(shadermake_options "${shadermake_options} -X -unscoped-enum")
+
 threshold_compile_shaders_all_platforms(
 	TARGET threshold_shaders
 	PROJECT_NAME "Donut"
@@ -101,4 +103,5 @@ threshold_compile_shaders_all_platforms(
 	SOURCES ${threshold_shaders}
 	BYPRODUCTS_NO_EXT ${byproducts}
     SHADERMAKE_OPTIONS ${shadermake_options}
+    SLANG
 )

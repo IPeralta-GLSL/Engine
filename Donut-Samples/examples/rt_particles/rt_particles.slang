@@ -243,8 +243,8 @@ BlendFragment accumulateParticles(RayDesc ray, float accumulatedHitDistance, flo
     // (primary or secondary), per user settings. Primary and secondary rays generally
     // have different directions, which is what matters here.
     const bool useIntersectionPrimitives = isSecondaryRay
-        ? g_Const.reorientParticlesInSecondaryRays
-        : g_Const.reorientParticlesInPrimaryRays;
+        ? (g_Const.reorientParticlesInSecondaryRays != 0)
+        : (g_Const.reorientParticlesInPrimaryRays != 0);
 
     // Select the right set of particles based on the primitive type we're looking for.
     // Could also use RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES or RAY_FLAG_SKIP_TRIANGLES.

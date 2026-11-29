@@ -21,7 +21,7 @@
 
 
 include(../../donut/compileshaders.cmake)
-file(GLOB shaders "*.hlsl")
+file(GLOB shaders "*.slang")
 file(GLOB sources "*.cpp" "*.h")
 
 set(project bindless_rendering)
@@ -35,7 +35,7 @@ threshold_compile_shaders(
     FOLDER ${folder}
     DXIL_SLANG ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/shaders/${project}/dxil
     SPIRV_SLANG ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/shaders/${project}/spirv
-    SHADERMAKE_OPTIONS "--slangHLSL"
+    SHADERMAKE_OPTIONS "-X -unscoped-enum"
 )
 
 add_executable(${project} WIN32 ${sources})

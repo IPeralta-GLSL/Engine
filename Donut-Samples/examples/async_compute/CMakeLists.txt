@@ -21,7 +21,7 @@
 
 
 include(../../donut/compileshaders.cmake)
-file(GLOB shaders "*.hlsl")
+file(GLOB shaders "*.slang")
 file(GLOB sources "*.cpp" "*.h")
 
 set(project async_compute)
@@ -34,7 +34,7 @@ threshold_compile_shaders_all_platforms(
     FOLDER ${folder}
     OUTPUT_BASE ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/shaders/${project}
     SLANG
-    SHADERMAKE_OPTIONS "--slangHLSL"
+    SHADERMAKE_OPTIONS "-X -unscoped-enum"
 )
 
 add_executable(${project} WIN32 ${sources})
