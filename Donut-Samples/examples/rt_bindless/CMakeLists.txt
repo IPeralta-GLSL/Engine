@@ -35,7 +35,7 @@ threshold_compile_shaders(
     FOLDER ${folder}
     DXIL_SLANG ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/shaders/${project}/dxil
     SPIRV_SLANG ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/shaders/${project}/spirv
-    SHADERMAKE_OPTIONS "--slangHLSL"
+    SHADERMAKE_OPTIONS "--slangHLSL --matrixRowMajor"
 )
 
 add_executable(${project} WIN32 ${sources})

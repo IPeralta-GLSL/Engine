@@ -91,7 +91,7 @@ if(DONUT_WITH_AFTERMATH OR DONUT_EMBED_SHADER_PDBS)
     set(shadermake_options --embedPDB)
 endif()
 
-set(shadermake_options "${shadermake_options} -X -unscoped-enum")
+set(shadermake_options "${shadermake_options} -X -unscoped-enum --matrixRowMajor")
 
 threshold_compile_shaders_all_platforms(
 	TARGET threshold_shaders
