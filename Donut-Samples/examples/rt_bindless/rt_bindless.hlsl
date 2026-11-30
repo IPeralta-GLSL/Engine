@@ -68,7 +68,11 @@ StructuredBuffer<MaterialConstants> t_MaterialConstants : register(t3);
 SamplerState s_MaterialSampler : register(s0);
 
 VK_BINDING(0, 1) ByteAddressBuffer t_BindlessBuffers[] : register(t0, space1);
+#if defined(SPIRV) || defined(TARGET_VULKAN)
+VK_BINDING(1, 1) Texture2D t_BindlessTextures[] : register(t1, space1);
+#else
 VK_BINDING(1, 1) Texture2D t_BindlessTextures[] : register(t0, space2);
+#endif
 
 RayDesc setupPrimaryRay(uint2 pixelPosition, PlanarViewConstants view)
 {
