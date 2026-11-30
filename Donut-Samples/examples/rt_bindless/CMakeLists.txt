@@ -21,6 +21,7 @@
 
 
 include(../../donut/compileshaders.cmake)
+include(nrd/nrd.cmake)
 file(GLOB shaders "*.hlsl")
 file(GLOB sources "*.cpp" "*.h")
 
@@ -33,12 +34,13 @@ threshold_compile_shaders(
     CONFIG ${CMAKE_CURRENT_SOURCE_DIR}/shaders.cfg
     SOURCES ${shaders}
     FOLDER ${folder}
+    INCLUDES ${NRD_SHADER_INCLUDE_DIR}
     DXIL_SLANG ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/shaders/${project}/dxil
     SPIRV_SLANG ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/shaders/${project}/spirv
     SHADERMAKE_OPTIONS "--slangHLSL --matrixRowMajor"
 )
 
 add_executable(${project} WIN32 ${sources})
-target_link_libraries(${project} threshold_render threshold_app threshold_engine threshold_ecs)
+target_link_libraries(${project} threshold_render threshold_app threshold_engine threshold_ecs NRD)
 add_dependencies(${project} ${project}_shaders)
 set_target_properties(${project} PROPERTIES FOLDER ${folder})

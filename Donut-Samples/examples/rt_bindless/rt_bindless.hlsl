@@ -30,6 +30,7 @@
 #include <donut/shaders/lighting.hlsli>
 #include <donut/shaders/scene_material.hlsli>
 #include <donut/shaders/sky.hlsli>
+#include "NRD.hlsli"
 #include "lighting_cb.h"
 
 struct RayPayload
@@ -50,6 +51,7 @@ struct FrameConstants
     uint pad0;
     uint pad1;
     uint pad2;
+    float4x4 prevViewProj;
 };
 ConstantBuffer<FrameConstants> g_Frame : register(b2);
 
@@ -59,6 +61,11 @@ RWTexture2D<float4> u_NormalOut : register(u2);
 RWTexture2D<float4> u_DirectOut : register(u3);
 RWTexture2D<float> u_VisOut : register(u4);
 RWTexture2D<float4> u_GeomNormalOut : register(u5);
+RWTexture2D<float> u_PenumbraOut : register(u6);
+RWTexture2D<float4> u_NormalRoughnessOut : register(u7);
+RWTexture2D<float2> u_MvOut : register(u8);
+RWTexture2D<float4> u_SpecRadianceOut : register(u9);
+RWTexture2D<float4> u_SpecFactorOut : register(u10);
 
 RaytracingAccelerationStructure SceneBVH : register(t0);
 StructuredBuffer<InstanceData> t_InstanceData : register(t1);
@@ -337,7 +344,7 @@ float3 SkyColor(float3 rayDirection)
     return ProceduralSky(g_Sky, normalize(rayDirection), angularSizeOfPixel);
 }
 
-float3 traceReflectionRay(float3 worldPos, float3 viewDirection, MaterialSample matSample)
+float3 traceReflectionRay(float3 worldPos, float3 viewDirection, MaterialSample matSample, out float reflHitDist)
 {
     float3 reflectDir = reflect(viewDirection, matSample.shadingNormal);
     RayDesc reflRay;
@@ -351,8 +358,11 @@ float3 traceReflectionRay(float3 worldPos, float3 viewDirection, MaterialSample 
 
     if (reflPayload.instanceID == ~0u)
     {
-        return SkyColor(reflRay.Direction) * matSample.specularF0 * 0.5;
+        reflHitDist = NRD_FP16_MAX;
+        return SkyColor(reflRay.Direction) * 0.5;
     }
+
+    reflHitDist = reflPayload.committedRayT;
 
     GeometrySample reflGs = getGeometryFromHit(reflPayload.instanceID, reflPayload.primitiveIndex, reflPayload.geometryIndex, reflPayload.barycentrics,
         GeomAttr_All, t_InstanceData, t_GeometryData, t_MaterialConstants);
@@ -370,7 +380,7 @@ float3 traceReflectionRay(float3 worldPos, float3 viewDirection, MaterialSample 
         ShadeSurface(g_Const.light, reflMs, reflWorldPos, reflViewDir, reflDiffuse, reflSpecular);
     }
 
-    return (reflDiffuse + reflSpecular) * matSample.specularF0 * 0.3;
+    return (reflDiffuse + reflSpecular) * 0.3;
 }
 float hash12(float2 p)
 {
@@ -399,17 +409,18 @@ float3 SkyAmbientColor(float3 direction)
     return lerp(lerp(g_Sky.horizonColor, g_Sky.groundColor, bottom), g_Sky.skyColor, top);
 }
 
-float computeSunVisibility(float3 worldPos, float3 n, uint2 pixelPosition)
+float computeSunVisibility(float3 worldPos, float3 n, uint2 pixelPosition, out float distanceToOccluder)
 {
     float3 L = normalize(-g_Const.light.direction);
     float3 up = abs(L.y) < 0.999 ? float3(0, 1, 0) : float3(1, 0, 0);
     float3 t = normalize(cross(up, L));
     float3 b = cross(L, t);
 
-    const int numSamples = 1;
+    const int numSamples = 2;
     float cone = 0.03;
     float seed = hash12(float2(pixelPosition) + float(g_Frame.frameIndex) * 13.0);
     float lit = 0;
+    distanceToOccluder = NRD_FP16_MAX;
     for (int i = 0; i < numSamples; i++)
     {
         float fi = float(i);
@@ -427,6 +438,8 @@ float computeSunVisibility(float3 worldPos, float3 n, uint2 pixelPosition)
         traceRay(ray, p);
         if (p.instanceID == ~0u)
             lit += 1.0;
+        else
+            distanceToOccluder = min(distanceToOccluder, p.committedRayT);
     }
     return lit / float(numSamples);
 }
@@ -492,7 +505,8 @@ float computeAO(float3 worldPos, float3 n, uint2 pixelPosition)
     u_NormalOut[pixelPosition] = float4(ms.shadingNormal, 1.0);
     u_GeomNormalOut[pixelPosition] = float4(mul(float4(ms.geometryNormal, 0.0), g_Const.view.matWorldToView).xyz, 0.0);
 
-    float visibility = computeSunVisibility(worldPos, ms.shadingNormal, pixelPosition);
+    float distanceToOccluder;
+    float visibility = computeSunVisibility(worldPos, ms.shadingNormal, pixelPosition, distanceToOccluder);
 
     float3 diffuseTerm = 0, specularTerm = 0;
     ShadeSurface(g_Const.light, ms, worldPos, viewDirection, diffuseTerm, specularTerm);
@@ -502,12 +516,23 @@ float computeAO(float3 worldPos, float3 n, uint2 pixelPosition)
 
     u_DirectOut[pixelPosition] = float4(directLighting, 0.0);
     u_VisOut[pixelPosition] = visibility;
+    u_PenumbraOut[pixelPosition] = SIGMA_FrontEnd_PackPenumbra(distanceToOccluder, 0.03);
+    u_NormalRoughnessOut[pixelPosition] = NRD_FrontEnd_PackNormalAndRoughness(ms.shadingNormal, ms.roughness, 0);
+
+    float2 currentUv = (float2(pixelPosition) + 0.5) * g_Const.view.viewportSizeInv;
+    float4 prevClip = mul(float4(worldPos, 1.0), g_Frame.prevViewProj);
+    float2 prevUv = float2(prevClip.x / prevClip.w * 0.5 + 0.5, 0.5 - prevClip.y / prevClip.w * 0.5);
+    u_MvOut[pixelPosition] = prevUv - currentUv;
 
     float3 ambient = ms.diffuseAlbedo * SkyAmbientColor(ms.shadingNormal) * 1.5;
 
-    float3 reflection = traceReflectionRay(worldPos, viewDirection, ms);
+    float reflHitDist;
+    float3 rawReflection = traceReflectionRay(worldPos, viewDirection, ms, reflHitDist);
+    float normReflHitDist = REBLUR_FrontEnd_GetNormHitDist(reflHitDist, viewZ, float3(3.0, 0.1, 20.0), ms.roughness);
+    u_SpecRadianceOut[pixelPosition] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(rawReflection, normReflHitDist, true);
+    u_SpecFactorOut[pixelPosition] = float4(ms.specularF0, 0);
 
-    return diffuseTerm + specularTerm + ambient + ms.emissiveColor * 1.2 + reflection;
+    return diffuseTerm + specularTerm + ambient + ms.emissiveColor * 1.2;
 }
 
 #if !USE_RAY_QUERY

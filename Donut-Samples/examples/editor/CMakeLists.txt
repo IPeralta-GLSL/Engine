@@ -1,4 +1,5 @@
 include(../../donut/compileshaders.cmake)
+include(../rt_bindless/nrd/nrd.cmake)
 file(GLOB shaders "*.slang")
 file(GLOB sources "*.cpp" "*.h")
 
@@ -24,7 +25,7 @@ threshold_compile_shaders_all_platforms(
 )
 
 add_executable(${project} WIN32 ${sources})
-target_link_libraries(${project} threshold_render threshold_app threshold_engine threshold_ecs imgui)
+target_link_libraries(${project} threshold_render threshold_app threshold_engine threshold_ecs imgui NRD)
 target_include_directories(${project} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../rt_bindless ${iconfontcppheaders_SOURCE_DIR})
 add_dependencies(${project} ${project}_shaders rt_bindless_shaders)
 set_target_properties(${project} PROPERTIES FOLDER ${folder})

@@ -57,6 +57,7 @@ using namespace donut::math;
 #include "lighting_cb.h"
 #include "shadow_cb.h"
 #include "cmaa2_pass.h"
+#include "NrdPass.h"
 
 static const char* g_WindowTitle = "Threshold Engine: Bindless Ray Tracing";
 
@@ -66,12 +67,13 @@ struct FrameConstants
     uint32_t pad0 = 0;
     uint32_t pad1 = 0;
     uint32_t pad2 = 0;
+    dm::float4x4 prevViewProj = dm::float4x4::identity();
 };
 
 struct CompositeConstants
 {
     float strength = 0.7f;
-    float pad0 = 0.f;
+    float denVisSqrt = 0.f;
     float pad1 = 0.f;
     float pad2 = 0.f;
 };
@@ -702,6 +704,8 @@ private:
     bool m_HasPrevViewProj = false;
     dm::float4x4 m_PrevViewProj;
     dm::float4x4 m_PrevClipToView;
+    dm::float4x4 m_PrevWorldToView;
+    dm::float4x4 m_PrevProjection;
 
     std::shared_ptr<engine::ShaderFactory> m_ShaderFactory;
     std::shared_ptr<engine::DescriptorTableManager> m_DescriptorTable;
@@ -746,6 +750,7 @@ private:
     nvrhi::BufferHandle m_CompositeCB;
     nvrhi::BindingSetHandle m_CompositeBindingSet;
     nvrhi::BindingSetHandle m_CompositeNoDenoiseBindingSet;
+    nvrhi::BindingSetHandle m_CompositeNrdBindingSet;
     std::shared_ptr<engine::FramebufferFactory> m_HdrFramebuffer;
     std::shared_ptr<engine::FramebufferFactory> m_LdrFramebuffer;
     std::unique_ptr<render::BloomPass> m_BloomPass;
@@ -756,6 +761,17 @@ private:
     bool m_EnableBloom = true;
     bool m_EnableToneMapping = true;
     bool m_EnableShadowDenoise = true;
+    bool m_EnableNrd = true;
+    NrdPass m_Nrd;
+    nvrhi::TextureHandle m_NrdNormalRoughness;
+    nvrhi::TextureHandle m_NrdPenumbra;
+    nvrhi::TextureHandle m_NrdShadow;
+    nvrhi::TextureHandle m_NrdMV;
+    nrd::Identifier m_NrdSigmaId = 0;
+    nrd::Identifier m_NrdReblurId = 1;
+    nvrhi::TextureHandle m_ReblurSpecIn;
+    nvrhi::TextureHandle m_ReblurSpecOut;
+    nvrhi::TextureHandle m_SpecFactor;
     app::FirstPersonCamera m_Camera;
     engine::PlanarView m_View;
     std::shared_ptr<engine::DirectionalLight> m_SunLight;
@@ -925,6 +941,8 @@ public:
             nvrhi::BindingLayoutItem::Texture_SRV(2),
             nvrhi::BindingLayoutItem::Texture_SRV(3),
             nvrhi::BindingLayoutItem::Texture_SRV(4),
+            nvrhi::BindingLayoutItem::Texture_SRV(5),
+            nvrhi::BindingLayoutItem::Texture_SRV(6),
             nvrhi::BindingLayoutItem::Texture_UAV(0)
         };
         m_CompositeLayout = GetDevice()->createBindingLayout(compositeLayoutDesc);
@@ -1075,7 +1093,12 @@ public:
             nvrhi::BindingLayoutItem::Texture_UAV(2),
             nvrhi::BindingLayoutItem::Texture_UAV(3),
             nvrhi::BindingLayoutItem::Texture_UAV(4),
-            nvrhi::BindingLayoutItem::Texture_UAV(5)
+            nvrhi::BindingLayoutItem::Texture_UAV(5),
+            nvrhi::BindingLayoutItem::Texture_UAV(6),
+            nvrhi::BindingLayoutItem::Texture_UAV(7),
+            nvrhi::BindingLayoutItem::Texture_UAV(8),
+            nvrhi::BindingLayoutItem::Texture_UAV(9),
+            nvrhi::BindingLayoutItem::Texture_UAV(10)
         };
         m_BindingLayout = GetDevice()->createBindingLayout(globalBindingLayoutDesc);
 
@@ -1437,6 +1460,14 @@ public:
         m_DirectBuffer = nullptr;
         m_VisBuffer = nullptr;
         m_GeomNormal = nullptr;
+        m_NrdNormalRoughness = nullptr;
+        m_NrdPenumbra = nullptr;
+        m_NrdShadow = nullptr;
+        m_NrdMV = nullptr;
+        m_ReblurSpecIn = nullptr;
+        m_ReblurSpecOut = nullptr;
+        m_SpecFactor = nullptr;
+        m_Nrd.Destroy();
         m_ReprojMap = nullptr;
         m_ShadowMask = nullptr;
         m_TileMeta = nullptr;
@@ -1452,6 +1483,7 @@ public:
             m_DenoiseBindingSet[i] = nullptr;
         m_CompositeBindingSet = nullptr;
         m_CompositeNoDenoiseBindingSet = nullptr;
+        m_CompositeNrdBindingSet = nullptr;
         for (int i = 0; i < 2; i++)
         {
             m_DepthHistory[i] = nullptr;
@@ -1527,6 +1559,30 @@ public:
             gbufferDesc.debugName = "GeomNormal";
             m_GeomNormal = GetDevice()->createTexture(gbufferDesc);
 
+            gbufferDesc.format = nvrhi::Format::R10G10B10A2_UNORM;
+            gbufferDesc.debugName = "NrdNormalRoughness";
+            m_NrdNormalRoughness = GetDevice()->createTexture(gbufferDesc);
+
+            gbufferDesc.format = nvrhi::Format::R16_FLOAT;
+            gbufferDesc.debugName = "NrdPenumbra";
+            m_NrdPenumbra = GetDevice()->createTexture(gbufferDesc);
+
+            gbufferDesc.format = nvrhi::Format::R8_UNORM;
+            gbufferDesc.debugName = "NrdShadow";
+            m_NrdShadow = GetDevice()->createTexture(gbufferDesc);
+
+            gbufferDesc.format = nvrhi::Format::RG16_FLOAT;
+            gbufferDesc.debugName = "NrdMV";
+            m_NrdMV = GetDevice()->createTexture(gbufferDesc);
+
+            gbufferDesc.format = nvrhi::Format::RGBA16_FLOAT;
+            gbufferDesc.debugName = "ReblurSpecIn";
+            m_ReblurSpecIn = GetDevice()->createTexture(gbufferDesc);
+            gbufferDesc.debugName = "ReblurSpecOut";
+            m_ReblurSpecOut = GetDevice()->createTexture(gbufferDesc);
+            gbufferDesc.debugName = "SpecFactor";
+            m_SpecFactor = GetDevice()->createTexture(gbufferDesc);
+
             gbufferDesc.debugName = "ReprojMap";
             gbufferDesc.format = nvrhi::Format::RGBA32_FLOAT;
             m_ReprojMap = GetDevice()->createTexture(gbufferDesc);
@@ -1586,9 +1642,25 @@ public:
                 nvrhi::BindingSetItem::Texture_UAV(2, m_GBufferNormal),
                 nvrhi::BindingSetItem::Texture_UAV(3, m_DirectBuffer),
                 nvrhi::BindingSetItem::Texture_UAV(4, m_VisBuffer),
-                nvrhi::BindingSetItem::Texture_UAV(5, m_GeomNormal)
+                nvrhi::BindingSetItem::Texture_UAV(5, m_GeomNormal),
+                nvrhi::BindingSetItem::Texture_UAV(6, m_NrdPenumbra),
+                nvrhi::BindingSetItem::Texture_UAV(7, m_NrdNormalRoughness),
+                nvrhi::BindingSetItem::Texture_UAV(8, m_NrdMV),
+                nvrhi::BindingSetItem::Texture_UAV(9, m_ReblurSpecIn),
+                nvrhi::BindingSetItem::Texture_UAV(10, m_SpecFactor)
             };
             m_BindingSet = GetDevice()->createBindingSet(bindingSetDesc, m_BindingLayout);
+
+            if (m_EnableNrd)
+            {
+                NrdPass::CreateParameters nrdParams;
+                nrdParams.device = GetDevice();
+                nrdParams.width = fbinfo.width;
+                nrdParams.height = fbinfo.height;
+                nrdParams.denoisers = { { m_NrdSigmaId, nrd::Denoiser::SIGMA_SHADOW }, { m_NrdReblurId, nrd::Denoiser::REBLUR_SPECULAR } };
+                if (!m_Nrd.Init(nrdParams))
+                    m_EnableNrd = false;
+            }
 
             render::SsaoPass::CreateParameters ssaoCreateParams;
             ssaoCreateParams.dimensions = dm::int2(fbinfo.width, fbinfo.height);
@@ -1667,6 +1739,8 @@ public:
                 nvrhi::BindingSetItem::Texture_SRV(2, m_DirectBuffer),
                 nvrhi::BindingSetItem::Texture_SRV(3, m_VisBuffer),
                 nvrhi::BindingSetItem::Texture_SRV(4, m_DenoiseBuffer[0]),
+                nvrhi::BindingSetItem::Texture_SRV(5, m_ReblurSpecOut),
+                nvrhi::BindingSetItem::Texture_SRV(6, m_SpecFactor),
                 nvrhi::BindingSetItem::Texture_UAV(0, m_ColorBuffer)
             };
             m_CompositeBindingSet = GetDevice()->createBindingSet(compositeSetDesc, m_CompositeLayout);
@@ -1679,9 +1753,15 @@ public:
                 nvrhi::BindingSetItem::Texture_SRV(2, m_DirectBuffer),
                 nvrhi::BindingSetItem::Texture_SRV(3, m_VisBuffer),
                 nvrhi::BindingSetItem::Texture_SRV(4, m_VisBuffer),
+                nvrhi::BindingSetItem::Texture_SRV(5, m_ReblurSpecOut),
+                nvrhi::BindingSetItem::Texture_SRV(6, m_SpecFactor),
                 nvrhi::BindingSetItem::Texture_UAV(0, m_ColorBuffer)
             };
             m_CompositeNoDenoiseBindingSet = GetDevice()->createBindingSet(compositeNoDenoiseSetDesc, m_CompositeLayout);
+
+            nvrhi::BindingSetDesc compositeNrdSetDesc = compositeSetDesc;
+            compositeNrdSetDesc.bindings[5] = nvrhi::BindingSetItem::Texture_SRV(4, m_NrdShadow);
+            m_CompositeNrdBindingSet = GetDevice()->createBindingSet(compositeNrdSetDesc, m_CompositeLayout);
 
             if (m_EnableCmaa2)
             {
@@ -1752,6 +1832,7 @@ public:
         FrameConstants frameConstants = {};
         frameConstants.frameIndex = uint32_t(GetFrameIndex());
         frameConstants.pad0 = m_HasPrevViewProj ? 1u : 0u;
+        frameConstants.prevViewProj = m_HasPrevViewProj ? m_PrevViewProj : viewProj;
         m_CommandList->writeBuffer(m_FrameCB, &frameConstants, sizeof(frameConstants));
 
         PlanarViewConstants viewConstants = {};
@@ -1804,10 +1885,67 @@ public:
                 dm::div_ceil(fbinfo.height, 16));
         }
 
+        if (m_EnableNrd && m_NrdShadow)
+        {
+            auto toColumnMajor = [](const dm::float4x4& m, float* out) {
+                for (int r = 0; r < 4; r++)
+                    for (int c = 0; c < 4; c++)
+                        out[c * 4 + r] = m[r][c];
+            };
+
+            dm::float4x4 worldToView = dm::affineToHomogeneous(m_View.GetViewMatrix());
+            dm::float4x4 projection = m_View.GetProjectionMatrix(false);
+
+            nrd::CommonSettings commonSettings = {};
+            toColumnMajor(projection, commonSettings.viewToClipMatrix);
+            toColumnMajor(m_HasPrevViewProj ? m_PrevProjection : projection, commonSettings.viewToClipMatrixPrev);
+            toColumnMajor(worldToView, commonSettings.worldToViewMatrix);
+            toColumnMajor(m_HasPrevViewProj ? m_PrevWorldToView : worldToView, commonSettings.worldToViewMatrixPrev);
+            commonSettings.resourceSize[0] = commonSettings.rectSize[0] = uint16_t(fbinfo.width);
+            commonSettings.resourceSize[1] = commonSettings.rectSize[1] = uint16_t(fbinfo.height);
+            commonSettings.resourceSizePrev[0] = commonSettings.rectSizePrev[0] = uint16_t(fbinfo.width);
+            commonSettings.resourceSizePrev[1] = commonSettings.rectSizePrev[1] = uint16_t(fbinfo.height);
+            commonSettings.denoisingRange = 1000.f;
+            commonSettings.disocclusionThreshold = 0.01f;
+            commonSettings.frameIndex = GetFrameIndex();
+            commonSettings.accumulationMode = m_HasPrevViewProj ? nrd::AccumulationMode::CONTINUE : nrd::AccumulationMode::CLEAR_AND_RESTART;
+
+            nrd::SigmaSettings sigmaSettings = {};
+            dm::float3 lightDir = -dm::normalize(dm::float3(constants.light.direction));
+            sigmaSettings.lightDirection[0] = lightDir.x;
+            sigmaSettings.lightDirection[1] = lightDir.y;
+            sigmaSettings.lightDirection[2] = lightDir.z;
+            sigmaSettings.planeDistanceSensitivity = 0.02f;
+            sigmaSettings.maxStabilizedFrameNum = 8;
+
+            m_Nrd.SetResource(nrd::ResourceType::IN_VIEWZ, m_GBufferDepth);
+            m_Nrd.SetResource(nrd::ResourceType::IN_NORMAL_ROUGHNESS, m_NrdNormalRoughness);
+            m_Nrd.SetResource(nrd::ResourceType::IN_PENUMBRA, m_NrdPenumbra);
+            m_Nrd.SetResource(nrd::ResourceType::IN_MV, m_NrdMV);
+            m_Nrd.SetResource(nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, m_NrdShadow);
+            m_Nrd.SetResource(nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST, m_ReblurSpecIn);
+            m_Nrd.SetResource(nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST, m_ReblurSpecOut);
+
+            nrd::ReblurSettings reblurSettings = {};
+            reblurSettings.maxAccumulatedFrameNum = 30;
+            reblurSettings.maxFastAccumulatedFrameNum = 10;
+            reblurSettings.hitDistanceParameters.A = 3.f;
+            reblurSettings.hitDistanceParameters.B = 0.1f;
+            reblurSettings.hitDistanceParameters.C = 20.f;
+
+            m_Nrd.Render(m_CommandList, commonSettings,
+                { { m_NrdSigmaId, &sigmaSettings }, { m_NrdReblurId, &reblurSettings } },
+                { m_NrdSigmaId, m_NrdReblurId });
+
+            m_PrevWorldToView = worldToView;
+            m_PrevProjection = projection;
+        }
+
         if (m_EnableSsao && m_SsaoPass && m_CompositePipeline)
         {
             CompositeConstants compositeConstants;
             compositeConstants.strength = 0.7f;
+            compositeConstants.denVisSqrt = m_EnableNrd ? 1.f : 0.f;
             m_CommandList->writeBuffer(m_CompositeCB, &compositeConstants, sizeof(compositeConstants));
 
             m_SsaoPass->Render(m_CommandList, m_SsaoParams, m_View);
@@ -1819,7 +1957,7 @@ public:
 
             bool denoiseRan = false;
 
-            if (m_EnableShadowDenoise && m_ReprojectPipeline && m_BitpackPipeline && m_TemporalPipeline && m_DenoisePipeline)
+            if (!m_EnableNrd && m_EnableShadowDenoise && m_ReprojectPipeline && m_BitpackPipeline && m_TemporalPipeline && m_DenoisePipeline)
             {
                 m_CommandList->writeBuffer(m_ReprojectCB, &shadowConstants, sizeof(shadowConstants));
                 nvrhi::ComputeState reprojectState;
@@ -1861,7 +1999,10 @@ public:
 
             nvrhi::ComputeState compositeState;
             compositeState.pipeline = m_CompositePipeline;
-            compositeState.bindings = { denoiseRan ? m_CompositeBindingSet : m_CompositeNoDenoiseBindingSet };
+            if (m_EnableNrd && m_CompositeNrdBindingSet)
+                compositeState.bindings = { m_CompositeNrdBindingSet };
+            else
+                compositeState.bindings = { denoiseRan ? m_CompositeBindingSet : m_CompositeNoDenoiseBindingSet };
             m_CommandList->setComputeState(compositeState);
             m_CommandList->dispatch(passWidth, passHeight, 1);
         }
