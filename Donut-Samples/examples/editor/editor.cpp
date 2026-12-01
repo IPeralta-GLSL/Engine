@@ -350,7 +350,7 @@ public:
             return;
         }
         SaveStage(m_StageFile);
-        if (!m_RtReady)
+        if (!RtActive())
             return;
         m_PrevCamPos = m_Rt.GetCameraPosition();
         m_PrevCamTarget = m_Rt.GetCameraTarget();
@@ -366,6 +366,28 @@ public:
         m_Rt.SetAnimationsEnabled(true);
         m_Playing = true;
         Log("Playing in viewport");
+    }
+
+    bool RtActive() const
+    {
+        return m_RtReady && m_RtEnabled;
+    }
+
+    void SetRtEnabled(bool enabled)
+    {
+        if (enabled == m_RtEnabled)
+            return;
+        if (enabled)
+        {
+            m_Rt.SetCameraLookAt(m_Camera.GetPosition(), m_Camera.GetPosition() + m_Camera.GetDir());
+            Log("Ray tracing enabled");
+        }
+        else
+        {
+            m_Camera.LookAt(m_Rt.GetCameraPosition(), m_Rt.GetCameraTarget());
+            Log("Ray tracing disabled");
+        }
+        m_RtEnabled = enabled;
     }
 
     void RefreshContent()
@@ -403,7 +425,7 @@ public:
             return true;
         if (m_ViewportHovered || m_ViewportFocused)
         {
-            if (m_RtReady)
+            if (RtActive())
                 m_Rt.KeyboardUpdate(key, scancode, action, mods);
             else
                 m_Camera.KeyboardUpdate(key, scancode, action, mods);
@@ -419,7 +441,7 @@ public:
             return true;
         if (m_ViewportHovered)
         {
-            if (m_RtReady)
+            if (RtActive())
                 m_Rt.MousePosUpdate(xpos, ypos);
             else
                 m_Camera.MousePosUpdate(xpos, ypos);
@@ -437,7 +459,7 @@ public:
         {
             if (button == 0 && action == 1 && m_GizmoHover == 0 && m_GizmoActive == 0)
                 PickAtMouse();
-            if (m_RtReady)
+            if (RtActive())
                 m_Rt.MouseButtonUpdate(button, action, mods);
             else
                 m_Camera.MouseButtonUpdate(button, action, mods);
@@ -468,7 +490,7 @@ public:
 
     void Animate(float deltaT) override
     {
-        if (m_RtReady)
+        if (RtActive())
             m_Rt.Animate(deltaT);
         else
             m_Camera.Animate(deltaT);
@@ -477,7 +499,7 @@ public:
         const float rt = (m_PadAxes[GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER] + 1.f) * 0.5f;
         const float upDown = rt - lt;
         const float speed = m_PadButtons[GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER] ? 3.f : 1.f;
-        if (m_RtReady)
+        if (RtActive())
             m_Rt.GamepadUpdate(m_PadAxes[0], m_PadAxes[1], m_PadAxes[2], m_PadAxes[3], upDown, speed, deltaT);
         else
             m_Camera.GamepadUpdate(m_PadAxes[0], m_PadAxes[1], m_PadAxes[2], m_PadAxes[3], upDown, speed, deltaT);
@@ -494,7 +516,7 @@ public:
 
     void Render(nvrhi::IFramebuffer* framebuffer) override
     {
-        if (m_RtReady)
+        if (RtActive())
             m_Rt.Render(framebuffer);
         else
             RenderProxies(framebuffer);
@@ -555,7 +577,7 @@ protected:
         const float ndcY = 1.f - (rel.y / m_ViewportSize.y) * 2.f;
         const float aspect = m_ViewportSize.x / std::max(m_ViewportSize.y, 1.f);
         const dm::float4x4 proj = perspProjD3DStyleReverse(dm::PI_f * 0.25f, aspect, 0.1f);
-        const dm::float4x4 viewProj = affineToHomogeneous(m_RtReady ? m_Rt.GetCameraWorldToView() : m_Camera.GetWorldToViewMatrix()) * proj;
+        const dm::float4x4 viewProj = affineToHomogeneous(RtActive() ? m_Rt.GetCameraWorldToView() : m_Camera.GetWorldToViewMatrix()) * proj;
         const dm::float4x4 inv = inverse(viewProj);
 
         dm::float4 nearH = inv * dm::float4(ndcX, ndcY, 1.f, 1.f);
@@ -566,7 +588,7 @@ protected:
 
         float bestT = 1e30f;
         entt::entity best = entt::null;
-        if (m_RtReady)
+        if (RtActive())
         {
             const std::string modelName = m_Rt.PickModelName(nearP, dir);
             if (!modelName.empty())
@@ -708,15 +730,18 @@ protected:
                 Play();
             if (ImGui::BeginMenu(ICON_FA_LIGHTBULB " Render"))
             {
-                if (ImGui::MenuItem("SSAO", nullptr, &m_SsaoEnabled))
+                if (ImGui::MenuItem("Ray Tracing", nullptr, m_RtEnabled, m_RtReady && !m_Playing))
+                    SetRtEnabled(!m_RtEnabled);
+                ImGui::Separator();
+                if (ImGui::MenuItem("SSAO", nullptr, &m_SsaoEnabled, m_RtEnabled))
                     m_Rt.SetSsaoEnabled(m_SsaoEnabled);
-                if (ImGui::MenuItem("Shadow Denoise", nullptr, &m_ShadowDenoiseEnabled))
+                if (ImGui::MenuItem("Shadow Denoise", nullptr, &m_ShadowDenoiseEnabled, m_RtEnabled))
                     m_Rt.SetShadowDenoiseEnabled(m_ShadowDenoiseEnabled);
-                if (ImGui::MenuItem("Bloom", nullptr, &m_BloomEnabled))
+                if (ImGui::MenuItem("Bloom", nullptr, &m_BloomEnabled, m_RtEnabled))
                     m_Rt.SetBloomEnabled(m_BloomEnabled);
-                if (ImGui::MenuItem("Tone Mapping", nullptr, &m_ToneMappingEnabled))
+                if (ImGui::MenuItem("Tone Mapping", nullptr, &m_ToneMappingEnabled, m_RtEnabled))
                     m_Rt.SetToneMappingEnabled(m_ToneMappingEnabled);
-                if (ImGui::MenuItem("CMAA2 (AA)", nullptr, &m_Cmaa2Enabled))
+                if (ImGui::MenuItem("CMAA2 (AA)", nullptr, &m_Cmaa2Enabled, m_RtEnabled))
                     m_Rt.SetCmaa2Enabled(m_Cmaa2Enabled);
                 ImGui::EndMenu();
             }
@@ -753,7 +778,7 @@ protected:
         DrawContentPanel();
         DrawConsolePanel();
 
-        if (m_RtReady && !m_Playing)
+        if (RtActive() && !m_Playing)
         {
             DrawEditorGizmo();
             DrawViewportIcons();
@@ -1462,6 +1487,8 @@ protected:
         else if (cmd == "frame")
         {
             m_Rt.FrameCamera();
+            if (!m_RtEnabled)
+                m_Camera.LookAt(m_Rt.GetCameraPosition(), m_Rt.GetCameraTarget());
         }
         else if (cmd == "select" || cmd == "hide" || cmd == "show")
         {
@@ -1540,6 +1567,7 @@ protected:
 private:
     BindlessRayTracing m_Rt;
     bool m_RtReady = false;
+    bool m_RtEnabled = true;
     ecs::Stage m_Stage;
     std::filesystem::path m_StageFile;
     std::filesystem::path m_RootDir;
