@@ -388,6 +388,7 @@ public:
             Log("Ray tracing disabled");
         }
         m_RtEnabled = enabled;
+        log::info("Viewport ray tracing %s", enabled ? "enabled" : "disabled");
     }
 
     void RefreshContent()
@@ -423,6 +424,11 @@ public:
         const bool imguiConsumed = ImGui_Renderer::KeyboardUpdate(key, scancode, action, mods);
         if (ImGui::GetIO().WantCaptureKeyboard)
             return true;
+        if (key == GLFW_KEY_F8 && action == GLFW_PRESS && m_RtReady && !m_Playing)
+        {
+            SetRtEnabled(!m_RtEnabled);
+            return true;
+        }
         if (m_ViewportHovered || m_ViewportFocused)
         {
             if (RtActive())
@@ -519,7 +525,7 @@ public:
         if (RtActive())
             m_Rt.Render(framebuffer);
         else
-            RenderProxies(framebuffer);
+            m_Rt.RenderRasterized(framebuffer, m_Camera.GetWorldToViewMatrix());
         ImGui_Renderer::Render(framebuffer);
     }
 

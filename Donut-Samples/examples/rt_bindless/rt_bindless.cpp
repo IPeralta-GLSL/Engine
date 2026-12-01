@@ -34,6 +34,8 @@
 #include <donut/render/ToneMappingPasses.h>
 #include <donut/render/SkyPass.h>
 #include <donut/render/SsaoPass.h>
+#include <donut/render/ForwardShadingPass.h>
+#include <donut/render/DrawStrategy.h>
 #include <donut/app/DeviceManager.h>
 #include <donut/app/imgui_renderer.h>
 #include <donut/ecs/Attribute.h>
@@ -777,6 +779,15 @@ private:
     std::shared_ptr<engine::DirectionalLight> m_SunLight;
     std::unique_ptr<engine::BindingCache> m_BindingCache;
 
+    std::unique_ptr<render::ForwardShadingPass> m_ForwardPass;
+    std::unique_ptr<render::InstancedOpaqueDrawStrategy> m_OpaqueDrawStrategy;
+    std::unique_ptr<render::TransparentDrawStrategy> m_TransparentDrawStrategy;
+    std::unique_ptr<render::SkyPass> m_RasterSkyPass;
+    std::shared_ptr<engine::FramebufferFactory> m_RasterFramebuffer;
+    nvrhi::TextureHandle m_RasterColor;
+    nvrhi::TextureHandle m_RasterDepth;
+    engine::PlanarView m_RasterView;
+
     std::unique_ptr<ecs::Stage> m_EcsStage;
     std::shared_ptr<StagePanelUI> m_StageUI;
     bool m_StageUIAdded = false;
@@ -1497,6 +1508,11 @@ public:
         m_BloomPass.reset();
         m_ToneMappingPass.reset();
         m_Cmaa2.reset();
+        m_RasterColor = nullptr;
+        m_RasterDepth = nullptr;
+        m_RasterFramebuffer.reset();
+        m_RasterSkyPass.reset();
+        m_ForwardPass.reset();
         m_BindingCache->Clear();
     }
 
@@ -2026,6 +2042,101 @@ public:
         {
             m_CommonPasses->BlitTexture(m_CommandList, framebuffer, m_ColorBuffer, m_BindingCache.get());
         }
+
+        m_CommandList->close();
+        GetDevice()->executeCommandList(m_CommandList);
+    }
+
+    void RenderRasterized(nvrhi::IFramebuffer* framebuffer, const dm::affine3& worldToView)
+    {
+        const auto& fbinfo = framebuffer->getFramebufferInfo();
+
+        if (!m_RasterColor)
+        {
+            nvrhi::TextureDesc desc;
+            desc.width = fbinfo.width;
+            desc.height = fbinfo.height;
+            desc.format = nvrhi::Format::RGBA16_FLOAT;
+            desc.isRenderTarget = true;
+            desc.keepInitialState = true;
+            desc.initialState = nvrhi::ResourceStates::RenderTarget;
+            desc.debugName = "RasterColor";
+            m_RasterColor = GetDevice()->createTexture(desc);
+
+            nvrhi::TextureDesc depthDesc = desc;
+            depthDesc.format = nvrhi::Format::D32;
+            depthDesc.isRenderTarget = true;
+            depthDesc.initialState = nvrhi::ResourceStates::DepthWrite;
+            depthDesc.debugName = "RasterDepth";
+            m_RasterDepth = GetDevice()->createTexture(depthDesc);
+
+            m_RasterFramebuffer = std::make_shared<engine::FramebufferFactory>(GetDevice());
+            m_RasterFramebuffer->RenderTargets = { m_RasterColor };
+            m_RasterFramebuffer->DepthTarget = m_RasterDepth;
+        }
+
+        if (!m_ForwardPass)
+        {
+            m_ForwardPass = std::make_unique<render::ForwardShadingPass>(GetDevice(), m_CommonPasses);
+            render::ForwardShadingPass::CreateParameters forwardParams;
+            m_ForwardPass->Init(*m_ShaderFactory, forwardParams);
+            m_OpaqueDrawStrategy = std::make_unique<render::InstancedOpaqueDrawStrategy>();
+            m_TransparentDrawStrategy = std::make_unique<render::TransparentDrawStrategy>();
+        }
+
+        nvrhi::Viewport windowViewport(float(fbinfo.width), float(fbinfo.height));
+        m_RasterView.SetViewport(windowViewport);
+        m_RasterView.SetMatrices(worldToView, perspProjD3DStyleReverse(dm::PI_f * 0.25f, windowViewport.width() / windowViewport.height(), 0.1f));
+        m_RasterView.UpdateCache();
+
+        if (!m_RasterSkyPass)
+            m_RasterSkyPass = std::make_unique<render::SkyPass>(GetDevice(), m_ShaderFactory, m_CommonPasses, m_RasterFramebuffer, m_RasterView);
+
+        if (!m_LdrColor)
+        {
+            nvrhi::TextureDesc ldrDesc;
+            ldrDesc.width = fbinfo.width;
+            ldrDesc.height = fbinfo.height;
+            ldrDesc.format = nvrhi::Format::SRGBA8_UNORM;
+            ldrDesc.isRenderTarget = true;
+            ldrDesc.keepInitialState = true;
+            ldrDesc.initialState = nvrhi::ResourceStates::RenderTarget;
+            ldrDesc.debugName = "RasterLdr";
+            m_LdrColor = GetDevice()->createTexture(ldrDesc);
+            m_LdrFramebuffer = std::make_shared<engine::FramebufferFactory>(GetDevice());
+            m_LdrFramebuffer->RenderTargets = { m_LdrColor };
+        }
+
+        if (!m_ToneMappingPass)
+        {
+            render::ToneMappingPass::CreateParameters toneParams;
+            m_ToneMappingPass = std::make_unique<render::ToneMappingPass>(GetDevice(), m_ShaderFactory, m_CommonPasses, m_LdrFramebuffer, m_RasterView, toneParams);
+        }
+
+        m_CommandList->open();
+
+        m_Scene->Refresh(m_CommandList, GetFrameIndex());
+
+        nvrhi::utils::ClearColorAttachment(m_CommandList, m_RasterFramebuffer->GetFramebuffer(m_RasterView), 0, nvrhi::Color(0.f, 0.f, 0.f, 1.f));
+        nvrhi::utils::ClearDepthStencilAttachment(m_CommandList, m_RasterFramebuffer->GetFramebuffer(m_RasterView), 0.f, 0);
+
+        m_RasterSkyPass->Render(m_CommandList, m_RasterView, *m_SunLight, m_SkyParams);
+
+        m_SunLight->irradiance = m_SunEnabled ? 4.f : 0.f;
+        render::ForwardShadingPass::Context forwardContext;
+        m_ForwardPass->PrepareLights(forwardContext, m_CommandList, m_Scene->GetSceneGraph()->GetLights(), dm::float3(0.05f), dm::float3(0.05f), {});
+
+        auto rootNode = m_Scene->GetSceneGraph()->GetRootNode();
+        render::RenderCompositeView(m_CommandList, &m_RasterView, &m_RasterView, *m_RasterFramebuffer,
+            rootNode, *m_OpaqueDrawStrategy, *m_ForwardPass, forwardContext);
+        render::RenderCompositeView(m_CommandList, &m_RasterView, &m_RasterView, *m_RasterFramebuffer,
+            rootNode, *m_TransparentDrawStrategy, *m_ForwardPass, forwardContext);
+
+        render::ToneMappingParameters toneMappingParams;
+        toneMappingParams.enableColorLUT = false;
+        toneMappingParams.exposureBias = -1.0f;
+        m_ToneMappingPass->SimpleRender(m_CommandList, toneMappingParams, m_RasterView, m_RasterColor);
+        m_CommonPasses->BlitTexture(m_CommandList, framebuffer, m_LdrColor, m_BindingCache.get());
 
         m_CommandList->close();
         GetDevice()->executeCommandList(m_CommandList);
