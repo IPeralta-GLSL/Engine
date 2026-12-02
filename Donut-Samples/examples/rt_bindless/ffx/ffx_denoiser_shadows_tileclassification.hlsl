@@ -419,8 +419,7 @@ void FFX_DNSR_Shadows_TileClassification(uint group_index, uint2 gid)
 
             spatial_variance = max(spatial_variance - mean * mean, 0.0f);
 
-            const float n_deviations = 0.5;
-            //const float n_deviations = 1.0;
+            const float n_deviations = 1.0;
 
             // Compute the clamping bounding box
             const float std_deviation = sqrt(spatial_variance);

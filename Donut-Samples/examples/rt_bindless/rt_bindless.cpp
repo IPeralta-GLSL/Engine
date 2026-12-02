@@ -37,6 +37,8 @@
 #include "CrashLog.h"
 #include <donut/render/SkyPass.h>
 #include <donut/render/SsaoPass.h>
+#include <cstdio>
+#include <cstdlib>
 #include <donut/render/ForwardShadingPass.h>
 #include <donut/render/DrawStrategy.h>
 #include <donut/app/DeviceManager.h>
@@ -771,6 +773,16 @@ private:
     nvrhi::TextureHandle m_NrdNormalRoughness;
     nvrhi::TextureHandle m_NrdPenumbra;
     nvrhi::TextureHandle m_NrdShadow;
+    nvrhi::TextureHandle m_NrdTranslucency;
+    nvrhi::TextureHandle m_ShadowBlurred;
+    nvrhi::BufferHandle m_ShadowBlurCB;
+    nvrhi::BindingLayoutHandle m_ShadowBlurLayout;
+    nvrhi::ComputePipelineHandle m_ShadowBlurPipeline;
+    nvrhi::BindingSetHandle m_ShadowBlurBindingSet;
+    nvrhi::BindingSetHandle m_CompositeCustomBindingSet;
+    nvrhi::BindingSetHandle m_CompositeRawBindingSet;
+    bool m_EnableCustomShadow = false;
+    bool m_UseRawShadow = true;
     nvrhi::TextureHandle m_NrdMV;
     nrd::Identifier m_NrdSigmaId = 0;
     nrd::Identifier m_NrdReblurId = 1;
@@ -832,6 +844,7 @@ public:
     void SetBloomEnabled(bool enabled) { m_EnableBloom = enabled; }
     void SetToneMappingEnabled(bool enabled) { m_EnableToneMapping = enabled; }
     void SetShadowDenoiseEnabled(bool enabled) { m_EnableShadowDenoise = enabled; }
+    void SetNrdEnabled(bool enabled) { m_EnableNrd = enabled; }
     void SetFsrEnabled(bool enabled)
     {
         if (m_EnableFsr != enabled)
@@ -1410,6 +1423,7 @@ public:
             nvrhi::BindingLayoutItem::Texture_SRV(4),
             nvrhi::BindingLayoutItem::Texture_SRV(5),
             nvrhi::BindingLayoutItem::Texture_SRV(6),
+            nvrhi::BindingLayoutItem::Texture_SRV(7),
             nvrhi::BindingLayoutItem::Texture_UAV(0)
         };
         m_CompositeLayout = GetDevice()->createBindingLayout(compositeLayoutDesc);
@@ -1512,6 +1526,27 @@ public:
         if (!m_TemporalPipeline)
             return false;
 
+        m_ShadowBlurCB = GetDevice()->createBuffer(nvrhi::utils::CreateVolatileConstantBufferDesc(
+            sizeof(ShadowDenoiseConstants), "ShadowBlurConstants", engine::c_MaxRenderPassConstantBufferVersions));
+        nvrhi::BindingLayoutDesc blurLayoutDesc;
+        blurLayoutDesc.bindings = {
+            nvrhi::BindingLayoutItem::ConstantBuffer(0),
+            nvrhi::BindingLayoutItem::Texture_SRV(0),
+            nvrhi::BindingLayoutItem::Texture_SRV(1),
+            nvrhi::BindingLayoutItem::Texture_SRV(2),
+            nvrhi::BindingLayoutItem::Texture_UAV(0)
+        };
+        m_ShadowBlurLayout = GetDevice()->createBindingLayout(blurLayoutDesc);
+        nvrhi::ShaderHandle blurShader = m_ShaderFactory->CreateShader("app/shadow_blur.hlsl", "main", nullptr, nvrhi::ShaderType::Compute);
+        if (blurShader)
+        {
+            nvrhi::ComputePipelineDesc blurPipelineDesc;
+            blurPipelineDesc.bindingLayouts = { m_ShadowBlurLayout };
+            blurPipelineDesc.CS = blurShader;
+            m_ShadowBlurPipeline = GetDevice()->createComputePipeline(blurPipelineDesc);
+        }
+
+
         nvrhi::BindingLayoutDesc denoiseLayoutDesc;
         denoiseLayoutDesc.visibility = nvrhi::ShaderType::Compute;
         denoiseLayoutDesc.bindings = {
@@ -1565,7 +1600,8 @@ public:
             nvrhi::BindingLayoutItem::Texture_UAV(7),
             nvrhi::BindingLayoutItem::Texture_UAV(8),
             nvrhi::BindingLayoutItem::Texture_UAV(9),
-            nvrhi::BindingLayoutItem::Texture_UAV(10)
+            nvrhi::BindingLayoutItem::Texture_UAV(10),
+            nvrhi::BindingLayoutItem::Texture_UAV(11)
         };
         m_BindingLayout = GetDevice()->createBindingLayout(globalBindingLayoutDesc);
 
@@ -1931,6 +1967,11 @@ public:
         m_NrdNormalRoughness = nullptr;
         m_NrdPenumbra = nullptr;
         m_NrdShadow = nullptr;
+        m_NrdTranslucency = nullptr;
+        m_ShadowBlurred = nullptr;
+        m_ShadowBlurBindingSet = nullptr;
+        m_CompositeCustomBindingSet = nullptr;
+        m_CompositeRawBindingSet = nullptr;
         m_NrdMV = nullptr;
         m_ReblurSpecIn = nullptr;
         m_ReblurSpecOut = nullptr;
@@ -2041,6 +2082,9 @@ public:
             gbufferDesc.debugName = "VisBuffer";
             m_VisBuffer = GetDevice()->createTexture(gbufferDesc);
 
+            gbufferDesc.debugName = "ShadowBlurred";
+            m_ShadowBlurred = GetDevice()->createTexture(gbufferDesc);
+
             gbufferDesc.format = nvrhi::Format::RGBA16_FLOAT;
             gbufferDesc.debugName = "GeomNormal";
             m_GeomNormal = GetDevice()->createTexture(gbufferDesc);
@@ -2053,9 +2097,13 @@ public:
             gbufferDesc.debugName = "NrdPenumbra";
             m_NrdPenumbra = GetDevice()->createTexture(gbufferDesc);
 
-            gbufferDesc.format = nvrhi::Format::R8_UNORM;
+            gbufferDesc.format = nvrhi::Format::RGBA8_UNORM;
             gbufferDesc.debugName = "NrdShadow";
             m_NrdShadow = GetDevice()->createTexture(gbufferDesc);
+
+            gbufferDesc.format = nvrhi::Format::RGBA8_UNORM;
+            gbufferDesc.debugName = "NrdTranslucency";
+            m_NrdTranslucency = GetDevice()->createTexture(gbufferDesc);
 
             gbufferDesc.format = nvrhi::Format::RG16_FLOAT;
             gbufferDesc.debugName = "NrdMV";
@@ -2164,7 +2212,8 @@ public:
                 nvrhi::BindingSetItem::Texture_UAV(7, m_NrdNormalRoughness),
                 nvrhi::BindingSetItem::Texture_UAV(8, m_NrdMV),
                 nvrhi::BindingSetItem::Texture_UAV(9, m_ReblurSpecIn),
-                nvrhi::BindingSetItem::Texture_UAV(10, m_SpecFactor)
+                nvrhi::BindingSetItem::Texture_UAV(10, m_SpecFactor),
+                nvrhi::BindingSetItem::Texture_UAV(11, m_NrdTranslucency)
             };
             m_BindingSet = GetDevice()->createBindingSet(bindingSetDesc, m_BindingLayout);
 
@@ -2174,9 +2223,16 @@ public:
                 nrdParams.device = GetDevice();
                 nrdParams.width = renderWidth;
                 nrdParams.height = renderHeight;
-                nrdParams.denoisers = { { m_NrdSigmaId, nrd::Denoiser::SIGMA_SHADOW }, { m_NrdReblurId, nrd::Denoiser::REBLUR_SPECULAR } };
+                nrdParams.denoisers = { { m_NrdSigmaId, nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY }, { m_NrdReblurId, nrd::Denoiser::REBLUR_SPECULAR } };
                 if (!m_Nrd.Init(nrdParams))
+                {
+                    log::warning("NRD init failed; falling back to FFX shadow denoiser");
                     m_EnableNrd = false;
+                }
+                else
+                {
+                    log::info("NRD init OK (SIGMA shadows + REBLUR specular)");
+                }
             }
 
             render::SsaoPass::CreateParameters ssaoCreateParams;
@@ -2258,6 +2314,7 @@ public:
                 nvrhi::BindingSetItem::Texture_SRV(4, m_DenoiseBuffer[0]),
                 nvrhi::BindingSetItem::Texture_SRV(5, m_ReblurSpecOut),
                 nvrhi::BindingSetItem::Texture_SRV(6, m_SpecFactor),
+                nvrhi::BindingSetItem::Texture_SRV(7, m_GeomNormal),
                 nvrhi::BindingSetItem::Texture_UAV(0, m_ColorBuffer)
             };
             m_CompositeBindingSet = GetDevice()->createBindingSet(compositeSetDesc, m_CompositeLayout);
@@ -2279,6 +2336,27 @@ public:
             nvrhi::BindingSetDesc compositeNrdSetDesc = compositeSetDesc;
             compositeNrdSetDesc.bindings[5] = nvrhi::BindingSetItem::Texture_SRV(4, m_NrdShadow);
             m_CompositeNrdBindingSet = GetDevice()->createBindingSet(compositeNrdSetDesc, m_CompositeLayout);
+
+            nvrhi::BindingSetDesc compositeRawSetDesc = compositeNrdSetDesc;
+            compositeRawSetDesc.bindings[5] = nvrhi::BindingSetItem::Texture_SRV(4, m_VisBuffer);
+            m_CompositeRawBindingSet = GetDevice()->createBindingSet(compositeRawSetDesc, m_CompositeLayout);
+
+            if (m_ShadowBlurPipeline)
+            {
+                nvrhi::BindingSetDesc blurSetDesc;
+                blurSetDesc.bindings = {
+                    nvrhi::BindingSetItem::ConstantBuffer(0, m_ShadowBlurCB),
+                    nvrhi::BindingSetItem::Texture_SRV(0, m_VisBuffer),
+                    nvrhi::BindingSetItem::Texture_SRV(1, m_GBufferDepth),
+                    nvrhi::BindingSetItem::Texture_SRV(2, m_GeomNormal),
+                    nvrhi::BindingSetItem::Texture_UAV(0, m_ShadowBlurred)
+                };
+                m_ShadowBlurBindingSet = GetDevice()->createBindingSet(blurSetDesc, m_ShadowBlurLayout);
+
+                nvrhi::BindingSetDesc compositeCustomSetDesc = compositeNrdSetDesc;
+                compositeCustomSetDesc.bindings[5] = nvrhi::BindingSetItem::Texture_SRV(4, m_ShadowBlurred);
+                m_CompositeCustomBindingSet = GetDevice()->createBindingSet(compositeCustomSetDesc, m_CompositeLayout);
+            }
 
             if (m_EnableCmaa2)
             {
@@ -2449,13 +2527,14 @@ public:
             sigmaSettings.lightDirection[1] = lightDir.y;
             sigmaSettings.lightDirection[2] = lightDir.z;
             sigmaSettings.planeDistanceSensitivity = 0.02f;
-            sigmaSettings.maxStabilizedFrameNum = 8;
+            sigmaSettings.maxStabilizedFrameNum = 7;
 
             m_Nrd.SetResource(nrd::ResourceType::IN_VIEWZ, m_GBufferDepth);
             m_Nrd.SetResource(nrd::ResourceType::IN_NORMAL_ROUGHNESS, m_NrdNormalRoughness);
             m_Nrd.SetResource(nrd::ResourceType::IN_PENUMBRA, m_NrdPenumbra);
             m_Nrd.SetResource(nrd::ResourceType::IN_MV, m_NrdMV);
             m_Nrd.SetResource(nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, m_NrdShadow);
+            m_Nrd.SetResource(nrd::ResourceType::IN_TRANSLUCENCY, m_NrdTranslucency);
             m_Nrd.SetResource(nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST, m_ReblurSpecIn);
             m_Nrd.SetResource(nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST, m_ReblurSpecOut);
 
@@ -2466,9 +2545,17 @@ public:
             reblurSettings.hitDistanceParameters.B = 0.1f;
             reblurSettings.hitDistanceParameters.C = 20.f;
 
-            m_Nrd.Render(m_CommandList, commonSettings,
+            if (!m_Nrd.Render(m_CommandList, commonSettings,
                 { { m_NrdSigmaId, &sigmaSettings }, { m_NrdReblurId, &reblurSettings } },
-                { m_NrdSigmaId, m_NrdReblurId });
+                { m_NrdSigmaId, m_NrdReblurId }))
+            {
+                static bool nrdFailureLogged = false;
+                if (!nrdFailureLogged)
+                {
+                    log::warning("NRD dispatch rejected (invalid denoiser or common settings); shadows/specular are not denoised");
+                    nrdFailureLogged = true;
+                }
+            }
 
             m_PrevWorldToView = worldToView;
             m_PrevProjection = projection;
@@ -2478,7 +2565,7 @@ public:
         {
             CompositeConstants compositeConstants;
             compositeConstants.strength = 0.7f;
-            compositeConstants.denVisSqrt = m_EnableNrd ? 1.f : 0.f;
+            compositeConstants.denVisSqrt = (m_EnableNrd && !m_EnableCustomShadow && !m_UseRawShadow) ? 1.f : 0.f;
             m_CommandList->writeBuffer(m_CompositeCB, &compositeConstants, sizeof(compositeConstants));
 
             m_SsaoPass->Render(m_CommandList, m_SsaoParams, m_View);
@@ -2530,9 +2617,23 @@ public:
                 denoiseRan = true;
             }
 
+            if (m_EnableCustomShadow && m_ShadowBlurPipeline && m_ShadowBlurBindingSet)
+            {
+                m_CommandList->writeBuffer(m_ShadowBlurCB, &shadowConstants, sizeof(shadowConstants));
+                nvrhi::ComputeState blurState;
+                blurState.pipeline = m_ShadowBlurPipeline;
+                blurState.bindings = { m_ShadowBlurBindingSet };
+                m_CommandList->setComputeState(blurState);
+                m_CommandList->dispatch(passWidth, passHeight, 1);
+            }
+
             nvrhi::ComputeState compositeState;
             compositeState.pipeline = m_CompositePipeline;
-            if (m_EnableNrd && m_CompositeNrdBindingSet)
+            if (m_UseRawShadow && m_CompositeRawBindingSet)
+                compositeState.bindings = { m_CompositeRawBindingSet };
+            else if (m_EnableCustomShadow && m_CompositeCustomBindingSet)
+                compositeState.bindings = { m_CompositeCustomBindingSet };
+            else if (m_EnableNrd && m_CompositeNrdBindingSet)
                 compositeState.bindings = { m_CompositeNrdBindingSet };
             else
                 compositeState.bindings = { denoiseRan ? m_CompositeBindingSet : m_CompositeNoDenoiseBindingSet };
@@ -2602,6 +2703,69 @@ public:
 
         m_CommandList->close();
         GetDevice()->executeCommandList(m_CommandList);
+        CaptureShadowDebug();
+    }
+
+    void DumpDebugTexture(nvrhi::ITexture* tex, nvrhi::Format fmt, const char* name, int frame)
+    {
+        if (!tex)
+            return;
+        const auto& d = tex->getDesc();
+        auto staging = GetDevice()->createStagingTexture(d, nvrhi::CpuAccessMode::Read);
+        if (!staging)
+            return;
+        nvrhi::CommandListHandle cl = GetDevice()->createCommandList();
+        cl->open();
+        cl->copyTexture(staging, nvrhi::TextureSlice(), tex, nvrhi::TextureSlice());
+        cl->close();
+        GetDevice()->executeCommandList(cl);
+        GetDevice()->waitForIdle();
+        size_t rowPitch = 0;
+        void* data = GetDevice()->mapStagingTexture(staging, nvrhi::TextureSlice(), nvrhi::CpuAccessMode::Read, &rowPitch);
+        if (!data)
+            return;
+        char path[256];
+        snprintf(path, sizeof(path), "/tmp/kilo/dbg_%s_f%d.ppm", name, frame);
+        FILE* f = fopen(path, "wb");
+        if (f)
+        {
+            fprintf(f, "P6\n%u %u\n255\n", d.width, d.height);
+            for (uint32_t y = 0; y < d.height; y++)
+            {
+                const uint8_t* row = (const uint8_t*)data + y * rowPitch;
+                for (uint32_t x = 0; x < d.width; x++)
+                {
+                    uint8_t r, g, b;
+                    if (fmt == nvrhi::Format::R32_FLOAT)
+                    {
+                        float v = ((const float*)row)[x];
+                        v = v < 0 ? 0 : (v > 1 ? 1 : v);
+                        r = g = b = (uint8_t)(v * 255);
+                    }
+                    else
+                    {
+                        const uint8_t* p = row + x * 4;
+                        r = p[0]; g = p[1]; b = p[2];
+                    }
+                    fputc(r, f); fputc(g, f); fputc(b, f);
+                }
+            }
+            fclose(f);
+        }
+        GetDevice()->unmapStagingTexture(staging);
+    }
+
+    void CaptureShadowDebug()
+    {
+        int fi = (int)GetFrameIndex();
+        if (!getenv("RT_SHADOW_DEBUG"))
+            return;
+        if (fi == 40 || fi == 41 || fi == 80)
+        {
+            DumpDebugTexture(m_VisBuffer, nvrhi::Format::R32_FLOAT, "vis", fi);
+            DumpDebugTexture(m_NrdShadow, nvrhi::Format::RGBA8_UNORM, "nrd", fi);
+            DumpDebugTexture(m_LdrColor, nvrhi::Format::SRGBA8_UNORM, "final", fi);
+        }
     }
 
     void RenderRasterized(nvrhi::IFramebuffer* framebuffer, const dm::affine3& worldToView)
@@ -2636,6 +2800,7 @@ public:
         {
             m_ForwardPass = std::make_unique<render::ForwardShadingPass>(GetDevice(), m_CommonPasses);
             render::ForwardShadingPass::CreateParameters forwardParams;
+            forwardParams.useInputAssembler = true;
             m_ForwardPass->Init(*m_ShaderFactory, forwardParams);
             m_OpaqueDrawStrategy = std::make_unique<render::InstancedOpaqueDrawStrategy>();
             m_TransparentDrawStrategy = std::make_unique<render::TransparentDrawStrategy>();

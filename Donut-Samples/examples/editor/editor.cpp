@@ -277,6 +277,8 @@ public:
             m_Rt.m_UpdateWindowTitle = false;
             m_Rt.SetCmaa2Enabled(true);
             m_Rt.SetCameraRotateMouseButton(GLFW_MOUSE_BUTTON_RIGHT);
+            m_Rt.SetNrdEnabled(m_NrdEnabled);
+            m_Rt.SetShadowDenoiseEnabled(m_ShadowDenoiseEnabled);
             m_Rt.FrameCamera();
             RestoreAddedObjects();
             Log("RT viewport renderer ready (same render as engine)");
@@ -988,7 +990,9 @@ protected:
                 ImGui::Separator();
                 if (ImGui::MenuItem("SSAO", nullptr, &m_SsaoEnabled, m_RtEnabled))
                     m_Rt.SetSsaoEnabled(m_SsaoEnabled);
-                if (ImGui::MenuItem("Shadow Denoise", nullptr, &m_ShadowDenoiseEnabled, m_RtEnabled))
+                if (ImGui::MenuItem("NRD (ReBLUR/SIGMA)", nullptr, &m_NrdEnabled, m_RtEnabled))
+                    m_Rt.SetNrdEnabled(m_NrdEnabled);
+                if (ImGui::MenuItem("FFX Shadow Denoise", nullptr, &m_ShadowDenoiseEnabled, m_RtEnabled && !m_NrdEnabled))
                     m_Rt.SetShadowDenoiseEnabled(m_ShadowDenoiseEnabled);
                 if (ImGui::MenuItem("Bloom", nullptr, &m_BloomEnabled, m_RtEnabled))
                     m_Rt.SetBloomEnabled(m_BloomEnabled);
@@ -1938,6 +1942,7 @@ private:
     bool m_BloomEnabled = true;
     bool m_ToneMappingEnabled = true;
     bool m_ShadowDenoiseEnabled = true;
+    bool m_NrdEnabled = true;
     bool m_Cmaa2Enabled = true;
     bool m_FsrEnabled = false;
     float m_FsrRenderScale = 0.67f;

@@ -66,6 +66,7 @@ RWTexture2D<float4> u_NormalRoughnessOut : register(u7);
 RWTexture2D<float2> u_MvOut : register(u8);
 RWTexture2D<float4> u_SpecRadianceOut : register(u9);
 RWTexture2D<float4> u_SpecFactorOut : register(u10);
+RWTexture2D<float4> u_NrdTranslucencyOut : register(u11);
 
 RaytracingAccelerationStructure SceneBVH : register(t0);
 StructuredBuffer<InstanceData> t_InstanceData : register(t1);
@@ -416,11 +417,13 @@ float computeSunVisibility(float3 worldPos, float3 n, uint2 pixelPosition, out f
     float3 t = normalize(cross(up, L));
     float3 b = cross(L, t);
 
-    const int numSamples = 2;
+    const int numSamples = 8;
     float cone = 0.03;
-    float seed = hash12(float2(pixelPosition) + float(g_Frame.frameIndex) * 13.0);
+    float ign = frac(52.9829189 * frac(0.06711056 * float(pixelPosition.x) + 0.00583715 * float(pixelPosition.y)));
+    float seed = ign;
     float lit = 0;
-    distanceToOccluder = NRD_FP16_MAX;
+    float occluderDistSum = 0;
+    int occluderCount = 0;
     for (int i = 0; i < numSamples; i++)
     {
         float fi = float(i);
@@ -439,8 +442,12 @@ float computeSunVisibility(float3 worldPos, float3 n, uint2 pixelPosition, out f
         if (p.instanceID == ~0u)
             lit += 1.0;
         else
-            distanceToOccluder = min(distanceToOccluder, p.committedRayT);
+        {
+            occluderDistSum += p.committedRayT;
+            occluderCount++;
+        }
     }
+    distanceToOccluder = occluderCount > 0 ? occluderDistSum / float(occluderCount) : NRD_FP16_MAX;
     return lit / float(numSamples);
 }
 
@@ -516,6 +523,7 @@ float computeAO(float3 worldPos, float3 n, uint2 pixelPosition)
 
     u_DirectOut[pixelPosition] = float4(directLighting, 0.0);
     u_VisOut[pixelPosition] = visibility;
+    u_NrdTranslucencyOut[pixelPosition] = float4(sqrt(saturate(visibility)), 0.0, 0.0, 0.0);
     u_PenumbraOut[pixelPosition] = SIGMA_FrontEnd_PackPenumbra(distanceToOccluder, 0.03);
     u_NormalRoughnessOut[pixelPosition] = NRD_FrontEnd_PackNormalAndRoughness(ms.shadingNormal, ms.roughness, 0);
 
@@ -597,6 +605,7 @@ void RayGen()
         u_NormalOut[pixelPosition] = float4(0.0, 0.0, 0.0, 0.0);
         u_DirectOut[pixelPosition] = float4(0.0, 0.0, 0.0, 0.0);
         u_VisOut[pixelPosition] = 1.0;
+        u_NrdTranslucencyOut[pixelPosition] = float4(1.0, 0.0, 0.0, 0.0);
         u_GeomNormalOut[pixelPosition] = float4(0.0, 0.0, 0.0, 0.0);
         u_MvOut[pixelPosition] = float2(0.0, 0.0);
         return;

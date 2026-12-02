@@ -21,7 +21,7 @@ threshold_compile_shaders_all_platforms(
     FOLDER ${folder}
     OUTPUT_BASE ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/shaders/${project}
     SLANG
-    SHADERMAKE_OPTIONS "-X -unscoped-enum"
+    SHADERMAKE_OPTIONS "-X -unscoped-enum --matrixRowMajor"
 )
 
 add_executable(${project} WIN32 ${sources})

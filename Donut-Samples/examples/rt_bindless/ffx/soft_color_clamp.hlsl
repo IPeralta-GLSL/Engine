@@ -9,6 +9,6 @@ float3 soft_color_clamp(float3 center, float3 history, float3 ex, float3 dev) {
     //float3 history_dist = abs(history - ex) / dev;
     float3 history_dist = abs(history - ex) / max(abs(history * 0.1), dev);
 
-    float3 closest_pt = clamp(history, center - dev, center + dev);
+    float3 closest_pt = clamp(history, ex - dev, ex + dev);
     return lerp(history, closest_pt, smoothstep(1.0, 3.0, history_dist));
 }
