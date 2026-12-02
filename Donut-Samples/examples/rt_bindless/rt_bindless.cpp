@@ -33,6 +33,7 @@
 #include <donut/render/BloomPass.h>
 #include <donut/render/ToneMappingPasses.h>
 #include <donut/render/Fsr3UpscalerPass.h>
+#include "PhysicsWorld.h"
 #include <donut/render/SkyPass.h>
 #include <donut/render/SsaoPass.h>
 #include <donut/render/ForwardShadingPass.h>
@@ -797,6 +798,12 @@ private:
     std::vector<std::shared_ptr<engine::Light>> m_AddedLights;
     std::unordered_map<std::string, std::shared_ptr<engine::SceneGraphNode>> m_AddedNodes;
     uint32_t m_PrimitiveCounter = 0;
+    std::unordered_map<std::string, int> m_PrimitiveTypes;
+#ifdef DONUT_WITH_JOLT
+    PhysicsWorld m_Physics;
+    std::unordered_map<std::string, uint32_t> m_PhysicsBodies;
+#endif
+    bool m_PhysicsEnabled = false;
 
     std::unique_ptr<render::ForwardShadingPass> m_ForwardPass;
     std::unique_ptr<render::InstancedOpaqueDrawStrategy> m_OpaqueDrawStrategy;
@@ -887,6 +894,71 @@ public:
         it->second->SetTransform(&t, &r, &s);
     }
 
+    void SetPhysicsEnabled(bool enabled) { m_PhysicsEnabled = enabled; }
+
+    void StepPhysics(float dt)
+    {
+#ifdef DONUT_WITH_JOLT
+        if (m_PhysicsEnabled)
+            m_Physics.Step(dt);
+#endif
+    }
+
+    bool GetPhysicsBodyTransform(const std::string& name, dm::float3& pos, dm::float4& rot)
+    {
+#ifdef DONUT_WITH_JOLT
+        auto it = m_PhysicsBodies.find(name);
+        if (it != m_PhysicsBodies.end())
+            return m_Physics.GetTransform(it->second, pos, rot);
+#endif
+        return false;
+    }
+
+    void SetPhysicsBodyTransform(const std::string& name, const dm::float3& pos, const dm::float4& rot)
+    {
+#ifdef DONUT_WITH_JOLT
+        auto it = m_PhysicsBodies.find(name);
+        if (it != m_PhysicsBodies.end())
+            m_Physics.SetTransform(it->second, pos, rot);
+#endif
+    }
+
+    void CreatePhysicsBody(const std::string& name, const dm::float3& pos, bool isStatic, float friction, float restitution)
+    {
+#ifdef DONUT_WITH_JOLT
+        if (m_PhysicsBodies.count(name))
+            return;
+        auto typeIt = m_PrimitiveTypes.find(name);
+        if (typeIt == m_PrimitiveTypes.end())
+            return;
+        const bool dynamic = !isStatic;
+        uint32_t bodyId = PhysicsWorld::InvalidBody;
+        switch (typeIt->second)
+        {
+        case 0: bodyId = m_Physics.AddBox(pos, dm::float3(0.5f), dynamic, friction, restitution); break;
+        case 1: bodyId = m_Physics.AddSphere(pos, 0.5f, dynamic, friction, restitution); break;
+        case 2: bodyId = m_Physics.AddBox(pos, dm::float3(0.5f, 0.01f, 0.5f), false, friction, restitution); break;
+        case 3: bodyId = m_Physics.AddCylinder(pos, 0.5f, 0.5f, dynamic, friction, restitution); break;
+        case 4: bodyId = m_Physics.AddCylinder(pos, 0.5f, 0.5f, dynamic, friction, restitution); break;
+        default: break;
+        }
+        if (bodyId != PhysicsWorld::InvalidBody)
+            m_PhysicsBodies[name] = bodyId;
+#endif
+    }
+
+    void RemovePhysicsBody(const std::string& name)
+    {
+#ifdef DONUT_WITH_JOLT
+        auto it = m_PhysicsBodies.find(name);
+        if (it != m_PhysicsBodies.end())
+        {
+            m_Physics.RemoveBody(it->second);
+            m_PhysicsBodies.erase(it);
+        }
+#endif
+    }
+
     std::string AddPrimitive(int type, const dm::float3& position, const std::string& texturePath = "")
     {
         if (!m_Scene)
@@ -923,6 +995,8 @@ public:
         node->SetName(mesh->name);
         node->SetTranslation(dm::double3(position));
         m_AddedNodes[mesh->name] = node;
+
+        m_PrimitiveTypes[mesh->name] = type;
 
         nvrhi::CommandListHandle cmd = GetDevice()->createCommandList();
         cmd->open();
@@ -1235,6 +1309,10 @@ public:
             fsrDepthPipelineDesc.CS = fsrDepthShader;
             m_FsrDepthPipeline = GetDevice()->createComputePipeline(fsrDepthPipelineDesc);
         }
+
+#ifdef DONUT_WITH_JOLT
+        m_Physics.Init();
+#endif
 
         nvrhi::BindingLayoutDesc compositeLayoutDesc;
         compositeLayoutDesc.visibility = nvrhi::ShaderType::Compute;

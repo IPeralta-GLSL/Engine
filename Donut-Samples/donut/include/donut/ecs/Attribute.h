@@ -64,6 +64,13 @@ namespace donut::ecs
         std::string path;
     };
 
+    struct JoltPhysicsAttribute
+    {
+        bool isStatic = false;
+        float friction = 0.5f;
+        float restitution = 0.1f;
+    };
+
     
     
     class AttributeRegistry

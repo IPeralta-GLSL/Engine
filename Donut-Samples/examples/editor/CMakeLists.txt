@@ -26,6 +26,10 @@ threshold_compile_shaders_all_platforms(
 
 add_executable(${project} WIN32 ${sources})
 target_link_libraries(${project} threshold_render threshold_app threshold_engine threshold_ecs imgui NRD)
+if (DONUT_WITH_JOLT)
+    target_link_libraries(${project} Jolt)
+    target_compile_definitions(${project} PRIVATE DONUT_WITH_JOLT=1)
+endif()
 target_include_directories(${project} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../rt_bindless ${iconfontcppheaders_SOURCE_DIR})
 add_dependencies(${project} ${project}_shaders rt_bindless_shaders)
 set_target_properties(${project} PROPERTIES FOLDER ${folder})

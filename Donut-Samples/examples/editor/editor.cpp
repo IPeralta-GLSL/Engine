@@ -283,6 +283,27 @@ public:
 
         m_Camera.SetRotateMouseButton(GLFW_MOUSE_BUTTON_RIGHT);
 
+#ifdef DONUT_WITH_JOLT
+        if (!ecs::AttributeRegistry::Get().IsRegistered("Jolt Physics"))
+        {
+            ecs::AttributeRegistry::Get().RegisterAttribute<ecs::JoltPhysicsAttribute>("Jolt Physics",
+                [](const ecs::JoltPhysicsAttribute& a, Json::Value& out)
+                {
+                    out["isStatic"] = a.isStatic;
+                    out["friction"] = a.friction;
+                    out["restitution"] = a.restitution;
+                },
+                [](const Json::Value& in)
+                {
+                    ecs::JoltPhysicsAttribute a;
+                    a.isStatic = in.get("isStatic", false).asBool();
+                    a.friction = in.get("friction", 0.5f).asFloat();
+                    a.restitution = in.get("restitution", 0.1f).asFloat();
+                    return a;
+                });
+        }
+#endif
+
         for (ecs::Prim prim : m_Stage.GetPrims())
         {
             if (prim.HasAttribute<ecs::NameAttribute>() && prim.GetAttribute<ecs::NameAttribute>().value == "Curtains")
@@ -347,6 +368,7 @@ public:
         if (m_Playing)
         {
             m_Rt.SetAnimationsEnabled(false);
+            m_Rt.SetPhysicsEnabled(false);
             m_Rt.SetCameraLookAt(m_PrevCamPos, m_PrevCamTarget);
             m_Playing = false;
             Log("Stopped");
@@ -366,7 +388,17 @@ public:
                 break;
             }
         }
+        for (const auto& [entity, objName] : m_AddedObjects)
+        {
+            ecs::Prim prim(m_Stage.GetRegistry(), entity);
+            if (prim.IsValid() && prim.HasAttribute<ecs::TransformAttribute>())
+            {
+                const auto& t = prim.GetAttribute<ecs::TransformAttribute>();
+                m_Rt.SetPhysicsBodyTransform(objName, t.translation, t.rotation);
+            }
+        }
         m_Rt.SetAnimationsEnabled(true);
+        m_Rt.SetPhysicsEnabled(true);
         m_Playing = true;
         Log("Playing in viewport");
     }
@@ -531,6 +563,24 @@ public:
 
     void Render(nvrhi::IFramebuffer* framebuffer) override
     {
+        if (m_Playing && RtActive())
+        {
+            m_Rt.StepPhysics(1.f / 60.f);
+            for (const auto& [entity, objName] : m_AddedObjects)
+            {
+                ecs::Prim prim(m_Stage.GetRegistry(), entity);
+                if (!prim.IsValid() || !prim.HasAttribute<ecs::TransformAttribute>())
+                    continue;
+                dm::float3 pos;
+                dm::float4 rot;
+                if (m_Rt.GetPhysicsBodyTransform(objName, pos, rot))
+                {
+                    auto& t = prim.GetAttribute<ecs::TransformAttribute>();
+                    t.translation = pos;
+                    t.rotation = rot;
+                }
+            }
+        }
         SyncAddedObjects();
         if (RtActive())
             m_Rt.Render(framebuffer);
@@ -781,6 +831,24 @@ protected:
             const auto& t = prim.GetAttribute<ecs::TransformAttribute>();
             m_Rt.SetObjectTransform(objName, t.translation, t.rotation, t.scaling);
         }
+    }
+
+    void ApplyPhysicsAttribute(ecs::Prim prim)
+    {
+        auto objIt = m_AddedObjects.find(prim.GetEntity());
+        if (objIt == m_AddedObjects.end() || !prim.HasAttribute<ecs::JoltPhysicsAttribute>() || !prim.HasAttribute<ecs::TransformAttribute>())
+            return;
+        const auto& phys = prim.GetAttribute<ecs::JoltPhysicsAttribute>();
+        const auto& t = prim.GetAttribute<ecs::TransformAttribute>();
+        m_Rt.RemovePhysicsBody(objIt->second);
+        m_Rt.CreatePhysicsBody(objIt->second, t.translation, phys.isStatic, phys.friction, phys.restitution);
+    }
+
+    void RemovePhysicsForObject(ecs::Prim prim)
+    {
+        auto objIt = m_AddedObjects.find(prim.GetEntity());
+        if (objIt != m_AddedObjects.end())
+            m_Rt.RemovePhysicsBody(objIt->second);
     }
 
     void buildUI() override
@@ -1398,6 +1466,8 @@ protected:
                 {
                     ecs::AttributeRegistry::Get().AddDefault(m_Stage.GetRegistry(), prim.GetEntity(), name);
                     Log("Added attribute " + name);
+                    if (name == "Jolt Physics")
+                        ApplyPhysicsAttribute(prim);
                 }
             }
             if (!any)
@@ -1416,6 +1486,8 @@ protected:
                 DrawAttribute(prim, name);
                 if (ImGui::SmallButton("Remove"))
                 {
+                    if (name == "Jolt Physics")
+                        RemovePhysicsForObject(prim);
                     ecs::AttributeRegistry::Get().Remove(m_Stage.GetRegistry(), prim.GetEntity(), name);
                     Log("Removed attribute " + name);
                 }
@@ -1483,6 +1555,16 @@ protected:
             snprintf(buffer, sizeof(buffer), "%s", a.path.c_str());
             if (ImGui::InputText("Path", buffer, sizeof(buffer)))
                 a.path = buffer;
+        }
+        else if (name == "Jolt Physics")
+        {
+            auto& a = prim.GetAttribute<ecs::JoltPhysicsAttribute>();
+            if (ImGui::Checkbox("Static", &a.isStatic))
+                ApplyPhysicsAttribute(prim);
+            if (ImGui::SliderFloat("Friction", &a.friction, 0.f, 1.f))
+                ApplyPhysicsAttribute(prim);
+            if (ImGui::SliderFloat("Restitution", &a.restitution, 0.f, 1.f))
+                ApplyPhysicsAttribute(prim);
         }
     }
 

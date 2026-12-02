@@ -127,6 +127,7 @@ if (DONUT_WITH_NVRHI)
     include(render.cmake)
     include(app.cmake)
 endif()
+include(jolt.cmake)
 
 if (DONUT_WITH_UNIT_TESTS)
     include(CTest)
