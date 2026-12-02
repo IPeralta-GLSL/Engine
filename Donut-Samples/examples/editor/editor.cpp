@@ -522,6 +522,7 @@ public:
 
     void Render(nvrhi::IFramebuffer* framebuffer) override
     {
+        SyncAddedObjects();
         if (RtActive())
             m_Rt.Render(framebuffer);
         else
@@ -725,10 +726,11 @@ protected:
         if (!m_RtReady)
             return;
         const dm::float3 pos = GetPlacementPosition();
-        m_Rt.AddPrimitive(type, pos);
+        const std::string objName = m_Rt.AddPrimitive(type, pos);
         ecs::Prim prim = m_Stage.CreatePrim();
-        prim.AddAttribute<ecs::NameAttribute>().value = std::string(name) + "_" + std::to_string(m_Stage.GetPrimCount());
+        prim.AddAttribute<ecs::NameAttribute>().value = objName;
         prim.AddAttribute<ecs::TransformAttribute>().translation = pos;
+        m_AddedObjects[prim.GetEntity()] = objName;
         m_Selected = prim.GetEntity();
         Log(std::string("Added ") + name);
     }
@@ -739,21 +741,37 @@ protected:
             return;
         const dm::float3 pos = GetPlacementPosition();
         ecs::Prim prim = m_Stage.CreatePrim();
+        std::string objName;
         if (directional)
         {
-            m_Rt.AddDirectionalLight(dm::float3(0.3f, -1.f, 0.2f));
-            prim.AddAttribute<ecs::NameAttribute>().value = "DirectionalLight_" + std::to_string(m_Stage.GetPrimCount());
+            objName = m_Rt.AddDirectionalLight(dm::float3(0.3f, -1.f, 0.2f));
+            prim.AddAttribute<ecs::NameAttribute>().value = objName;
             prim.AddAttribute<ecs::DirectionalLightAttribute>();
         }
         else
         {
-            m_Rt.AddPointLight(pos);
-            prim.AddAttribute<ecs::NameAttribute>().value = "PointLight_" + std::to_string(m_Stage.GetPrimCount());
+            objName = m_Rt.AddPointLight(pos);
+            prim.AddAttribute<ecs::NameAttribute>().value = objName;
             prim.AddAttribute<ecs::TagAttribute>().value = "PointLight";
         }
         prim.AddAttribute<ecs::TransformAttribute>().translation = pos;
+        m_AddedObjects[prim.GetEntity()] = objName;
         m_Selected = prim.GetEntity();
         Log(directional ? "Added Directional Light" : "Added Point Light");
+    }
+
+    void SyncAddedObjects()
+    {
+        if (!m_RtReady)
+            return;
+        for (const auto& [entity, objName] : m_AddedObjects)
+        {
+            ecs::Prim prim(m_Stage.GetRegistry(), entity);
+            if (!prim.IsValid() || !prim.HasAttribute<ecs::TransformAttribute>())
+                continue;
+            const auto& t = prim.GetAttribute<ecs::TransformAttribute>();
+            m_Rt.SetObjectTransform(objName, t.translation, t.rotation, t.scaling);
+        }
     }
 
     void buildUI() override
@@ -1662,6 +1680,7 @@ private:
     bool m_ShowOpenDialog = false;
     bool m_ShowSaveDialog = false;
     entt::entity m_Selected = entt::null;
+    std::unordered_map<entt::entity, std::string> m_AddedObjects;
     std::vector<std::string> m_Log;
     bool m_LogScroll = false;
     bool m_DockInitialized = false;

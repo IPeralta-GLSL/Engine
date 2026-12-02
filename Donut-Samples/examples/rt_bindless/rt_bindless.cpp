@@ -795,6 +795,7 @@ private:
     nvrhi::ComputePipelineHandle m_FsrDepthPipeline;
 
     std::vector<std::shared_ptr<engine::Light>> m_AddedLights;
+    std::unordered_map<std::string, std::shared_ptr<engine::SceneGraphNode>> m_AddedNodes;
     uint32_t m_PrimitiveCounter = 0;
 
     std::unique_ptr<render::ForwardShadingPass> m_ForwardPass;
@@ -840,39 +841,56 @@ public:
     }
     void SetFsrSharpness(float sharpness) { m_FsrSharpness = sharpness; }
 
-    void AddPointLight(const dm::float3& position, const dm::float3& color = dm::float3(1.f), float intensity = 30.f, float range = 12.f)
+    std::string AddPointLight(const dm::float3& position, const dm::float3& color = dm::float3(1.f), float intensity = 30.f, float range = 12.f)
     {
         if (!m_Scene)
-            return;
+            return {};
         auto light = std::make_shared<engine::PointLight>();
         light->color = color;
         light->intensity = intensity;
         light->radius = 0.05f;
         light->range = range;
         auto node = m_Scene->GetSceneGraph()->AttachLeafNode(m_Scene->GetSceneGraph()->GetRootNode(), light);
-        node->SetName("PointLight_" + std::to_string(m_AddedLights.size()));
+        const std::string name = "PointLight_" + std::to_string(m_AddedLights.size());
+        node->SetName(name);
         light->SetPosition(dm::double3(position));
         m_AddedLights.push_back(light);
+        m_AddedNodes[name] = node;
+        return name;
     }
 
-    void AddDirectionalLight(const dm::float3& direction, const dm::float3& color = dm::float3(1.f), float irradiance = 2.f)
+    std::string AddDirectionalLight(const dm::float3& direction, const dm::float3& color = dm::float3(1.f), float irradiance = 2.f)
     {
         if (!m_Scene)
-            return;
+            return {};
         auto light = std::make_shared<engine::DirectionalLight>();
         light->color = color;
         light->irradiance = irradiance;
         light->angularSize = 0.53f;
         auto node = m_Scene->GetSceneGraph()->AttachLeafNode(m_Scene->GetSceneGraph()->GetRootNode(), light);
-        node->SetName("DirectionalLight_" + std::to_string(m_AddedLights.size()));
+        const std::string name = "DirectionalLight_" + std::to_string(m_AddedLights.size());
+        node->SetName(name);
         light->SetDirection(dm::double3(direction));
         m_AddedLights.push_back(light);
+        m_AddedNodes[name] = node;
+        return name;
     }
 
-    void AddPrimitive(int type, const dm::float3& position, const std::string& texturePath = "")
+    void SetObjectTransform(const std::string& name, const dm::float3& translation, const dm::float4& rotation, const dm::float3& scaling)
+    {
+        auto it = m_AddedNodes.find(name);
+        if (it == m_AddedNodes.end() || !it->second)
+            return;
+        const dm::double3 t(translation);
+        const dm::dquat r(rotation.w, rotation.x, rotation.y, rotation.z);
+        const dm::double3 s(scaling);
+        it->second->SetTransform(&t, &r, &s);
+    }
+
+    std::string AddPrimitive(int type, const dm::float3& position, const std::string& texturePath = "")
     {
         if (!m_Scene)
-            return;
+            return {};
 
         auto buffers = std::make_shared<engine::BufferGroup>();
         dm::box3 bounds(dm::float3(-0.5f), dm::float3(0.5f));
@@ -904,13 +922,14 @@ public:
         auto node = m_Scene->GetSceneGraph()->AttachLeafNode(m_Scene->GetSceneGraph()->GetRootNode(), instance);
         node->SetName(mesh->name);
         node->SetTranslation(dm::double3(position));
+        m_AddedNodes[mesh->name] = node;
 
         nvrhi::CommandListHandle cmd = GetDevice()->createCommandList();
         cmd->open();
 
         const std::filesystem::path rootDir = app::GetDirectoryWithExecutable().parent_path();
         const std::filesystem::path texPath = texturePath.empty()
-            ? (rootDir / "media/prototype/Light/texture_01.png")
+            ? (rootDir / "media/prototype/Dark/texture_01.png")
             : (rootDir / texturePath);
         material->baseOrDiffuseTexture = m_TextureCache->LoadTextureFromFile(texPath, true, m_CommonPasses.get(), cmd);
         material->dirty = true;
@@ -925,6 +944,7 @@ public:
 
         cmd->close();
         GetDevice()->executeCommandList(cmd);
+        return mesh->name;
     }
 
 private:
