@@ -1887,22 +1887,9 @@ public:
         nvrhi::Viewport windowViewport(static_cast<float>(renderWidth), static_cast<float>(renderHeight));
         m_View.SetViewport(windowViewport);
         m_View.SetMatrices(m_Camera.GetWorldToViewMatrix(), perspProjD3DStyleReverse(dm::PI_f * 0.25f, windowViewport.width() / windowViewport.height(), 0.1f));
-        if (fsrEnabled)
-        {
-            auto halton = [](uint32_t index, uint32_t base) {
-                float f = 1.f, result = 0.f;
-                for (uint32_t i = index; i > 0;) { f /= float(base); result += f * float(i % base); i /= base; }
-                return result;
-            };
-            m_FsrPrevJitter = m_FsrJitter;
-            m_FsrJitterIndex++;
-            m_FsrJitter = dm::float2(halton(m_FsrJitterIndex, 2) - 0.5f, halton(m_FsrJitterIndex, 3) - 0.5f);
-            m_View.SetPixelOffset(m_FsrJitter);
-        }
-        else
-        {
-            m_View.SetPixelOffset(dm::float2(0.f));
-        }
+        m_FsrPrevJitter = m_FsrJitter;
+        m_FsrJitter = dm::float2(0.f);
+        m_View.SetPixelOffset(dm::float2(0.f));
         m_View.UpdateCache();
 
         if (m_StageUI)
