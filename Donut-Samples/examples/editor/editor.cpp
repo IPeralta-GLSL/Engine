@@ -756,6 +756,8 @@ protected:
                 {
                     if (ImGui::SliderFloat("FSR Render Scale", &m_FsrRenderScale, 0.25f, 1.f, "%.2f"))
                         m_Rt.SetFsrRenderScale(m_FsrRenderScale);
+                    if (ImGui::SliderFloat("FSR Sharpness", &m_FsrSharpness, 0.f, 1.f, "%.2f"))
+                        m_Rt.SetFsrSharpness(m_FsrSharpness);
                 }
                 ImGui::EndMenu();
             }
@@ -1617,6 +1619,7 @@ private:
     bool m_Cmaa2Enabled = true;
     bool m_FsrEnabled = false;
     float m_FsrRenderScale = 0.67f;
+    float m_FsrSharpness = 0.2f;
     float m_PadAxes[6] = {};
     bool m_PadButtons[16] = {};
     ImVec2 m_ViewportSize = ImVec2(800, 600);

@@ -249,6 +249,7 @@ struct UIData
     SkyParameters                       SkyParams;
     enum AntiAliasingMode               AntiAliasingMode = AntiAliasingMode::TEMPORAL;
     float                               FsrRenderScale = 0.67f;
+    float                               FsrSharpness = 0.2f;
     enum TemporalAntiAliasingJitter     TemporalAntiAliasingJitter = TemporalAntiAliasingJitter::MSAA;
     bool                                EnableVsync = true;
     bool                                ShaderReoladRequested = false;
@@ -1169,6 +1170,7 @@ public:
             fsrParams.outputColor = m_FsrHdrOutput;
             fsrParams.cameraNear = 0.01f;
             fsrParams.cameraFovY = dm::radians(m_CameraVerticalFov);
+            fsrParams.sharpness = m_ui.FsrSharpness;
             fsrParams.resetHistory = !m_PreviousViewsValid;
             m_Fsr3->Evaluate(m_CommandList, fsrParams, *fsrPlanarView);
 
@@ -1700,7 +1702,10 @@ protected:
         }
 
         if (m_ui.AntiAliasingMode == AntiAliasingMode::FSR)
+        {
             ImGui::SliderFloat("FSR Render Scale", &m_ui.FsrRenderScale, 0.25f, 1.f, "%.2f");
+            ImGui::SliderFloat("FSR Sharpness", &m_ui.FsrSharpness, 0.f, 1.f, "%.2f");
+        }
 
         ImGui::Combo("TAA Camera Jitter", (int*)&m_ui.TemporalAntiAliasingJitter, "MSAA\0Halton\0R2\0White Noise\0");
         

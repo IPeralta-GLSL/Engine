@@ -58,6 +58,20 @@ namespace
         }
         return m;
     }
+
+    uint16_t floatToHalf(float f)
+    {
+        uint32_t x;
+        std::memcpy(&x, &f, sizeof(x));
+        const uint32_t sign = (x >> 16) & 0x8000u;
+        const int32_t exp = int32_t((x >> 23) & 0xffu) - 127 + 15;
+        const uint32_t mant = x & 0x7fffffu;
+        if (exp <= 0)
+            return uint16_t(sign);
+        if (exp >= 31)
+            return uint16_t(sign | 0x7c00u);
+        return uint16_t(sign | uint32_t(exp << 10) | (mant >> 13));
+    }
 }
 
 Fsr3UpscalerPass::Fsr3UpscalerPass(IDevice* device, engine::ShaderFactory& shaderFactory, std::string shaderMount)
@@ -429,6 +443,26 @@ void Fsr3UpscalerPass::Evaluate(ICommandList* commandList, const EvaluateParamet
         BindingSetItem::Sampler(0, m_pointClampSampler),
         BindingSetItem::Sampler(1, m_linearClampSampler),
     }, ux8, uy8);
+
+    RcasConstants rcas{};
+    const float rcasSharp = std::exp2(-std::clamp(params.sharpness, 0.f, 4.f));
+    uint32_t sharpBits;
+    std::memcpy(&sharpBits, &rcasSharp, sizeof(sharpBits));
+    rcas.rcasConfig[0] = sharpBits;
+    rcas.rcasConfig[1] = uint32_t(floatToHalf(rcasSharp)) | (uint32_t(floatToHalf(rcasSharp)) << 16);
+    rcas.rcasConfig[2] = 0;
+    rcas.rcasConfig[3] = 0;
+    commandList->writeBuffer(m_rcasConstantsBuffer, &rcas, sizeof(rcas));
+
+    dispatch(PassRcas, {
+        BindingSetItem::ConstantBuffer(0, m_constantsBuffer),
+        BindingSetItem::ConstantBuffer(1, m_rcasConstantsBuffer),
+        BindingSetItem::Texture_SRV(0, exposure),
+        BindingSetItem::Texture_SRV(1, m_internalUpscaled[cur]),
+        BindingSetItem::Texture_UAV(0, params.outputColor),
+        BindingSetItem::Sampler(0, m_pointClampSampler),
+        BindingSetItem::Sampler(1, m_linearClampSampler),
+    }, dm::div_ceil(uw, 16u), dm::div_ceil(uh, 16u));
 
     m_previousJitter = jitter;
     m_previousPreExposure = params.preExposure;

@@ -42,6 +42,7 @@ namespace donut::render
             float cameraFovY = dm::PI_f * 0.25f;
             bool resetHistory = false;
             bool motionVectorsInUvSpace = false;
+            float sharpness = 0.2f;
         };
 
         Fsr3UpscalerPass(nvrhi::IDevice* device, engine::ShaderFactory& shaderFactory, std::string shaderMount);

@@ -782,6 +782,7 @@ private:
 
     bool m_EnableFsr = false;
     float m_FsrRenderScale = 0.67f;
+    float m_FsrSharpness = 0.2f;
     std::unique_ptr<render::Fsr3UpscalerPass> m_Fsr3;
     nvrhi::TextureHandle m_FsrHdrOutput;
     nvrhi::TextureHandle m_FsrDeviceDepth;
@@ -834,6 +835,7 @@ public:
             BackBufferResizing();
         }
     }
+    void SetFsrSharpness(float sharpness) { m_FsrSharpness = sharpness; }
 
     bool m_UpdateWindowTitle = true;
 
@@ -2020,10 +2022,10 @@ public:
             commonSettings.resourceSizePrev[1] = commonSettings.rectSizePrev[1] = uint16_t(renderHeight);
             if (fsrEnabled)
             {
-                commonSettings.cameraJitter[0] = m_FsrJitter.x / float(renderWidth);
-                commonSettings.cameraJitter[1] = m_FsrJitter.y / float(renderHeight);
-                commonSettings.cameraJitterPrev[0] = m_FsrPrevJitter.x / float(renderWidth);
-                commonSettings.cameraJitterPrev[1] = m_FsrPrevJitter.y / float(renderHeight);
+                commonSettings.cameraJitter[0] = -m_FsrJitter.x / float(renderWidth);
+                commonSettings.cameraJitter[1] = -m_FsrJitter.y / float(renderHeight);
+                commonSettings.cameraJitterPrev[0] = -m_FsrPrevJitter.x / float(renderWidth);
+                commonSettings.cameraJitterPrev[1] = -m_FsrPrevJitter.y / float(renderHeight);
             }
             commonSettings.denoisingRange = 1000.f;
             commonSettings.disocclusionThreshold = 0.01f;
@@ -2156,10 +2158,11 @@ public:
             fsrParams.motionVectors = m_NrdMV;
             fsrParams.outputColor = m_FsrHdrOutput;
             fsrParams.motionVectorsInUvSpace = true;
+            fsrParams.sharpness = m_FsrSharpness;
             fsrParams.cameraNear = 0.1f;
             fsrParams.cameraFovY = dm::PI_f * 0.25f;
             fsrParams.resetHistory = !m_HasPrevViewProj;
-            m_Fsr3->Evaluate(m_CommandList, fsrParams, m_View);
+            m_Fsr3->Evaluate(m_CommandList, fsrParams, m_FsrDisplayView);
 
             finalHdrColor = m_FsrHdrOutput;
             finalView = &m_FsrDisplayView;
