@@ -794,6 +794,9 @@ private:
     nvrhi::BindingLayoutHandle m_FsrDepthLayout;
     nvrhi::ComputePipelineHandle m_FsrDepthPipeline;
 
+    std::vector<std::shared_ptr<engine::Light>> m_AddedLights;
+    uint32_t m_PrimitiveCounter = 0;
+
     std::unique_ptr<render::ForwardShadingPass> m_ForwardPass;
     std::unique_ptr<render::InstancedOpaqueDrawStrategy> m_OpaqueDrawStrategy;
     std::unique_ptr<render::TransparentDrawStrategy> m_TransparentDrawStrategy;
@@ -836,6 +839,222 @@ public:
         }
     }
     void SetFsrSharpness(float sharpness) { m_FsrSharpness = sharpness; }
+
+    void AddPointLight(const dm::float3& position, const dm::float3& color = dm::float3(1.f), float intensity = 30.f, float range = 12.f)
+    {
+        if (!m_Scene)
+            return;
+        auto light = std::make_shared<engine::PointLight>();
+        light->color = color;
+        light->intensity = intensity;
+        light->radius = 0.05f;
+        light->range = range;
+        auto node = m_Scene->GetSceneGraph()->AttachLeafNode(m_Scene->GetSceneGraph()->GetRootNode(), light);
+        node->SetName("PointLight_" + std::to_string(m_AddedLights.size()));
+        light->SetPosition(dm::double3(position));
+        m_AddedLights.push_back(light);
+    }
+
+    void AddDirectionalLight(const dm::float3& direction, const dm::float3& color = dm::float3(1.f), float irradiance = 2.f)
+    {
+        if (!m_Scene)
+            return;
+        auto light = std::make_shared<engine::DirectionalLight>();
+        light->color = color;
+        light->irradiance = irradiance;
+        light->angularSize = 0.53f;
+        auto node = m_Scene->GetSceneGraph()->AttachLeafNode(m_Scene->GetSceneGraph()->GetRootNode(), light);
+        node->SetName("DirectionalLight_" + std::to_string(m_AddedLights.size()));
+        light->SetDirection(dm::double3(direction));
+        m_AddedLights.push_back(light);
+    }
+
+    void AddPrimitive(int type, const dm::float3& position, const std::string& texturePath = "")
+    {
+        if (!m_Scene)
+            return;
+
+        auto buffers = std::make_shared<engine::BufferGroup>();
+        dm::box3 bounds(dm::float3(-0.5f), dm::float3(0.5f));
+        GeneratePrimitiveMesh(type, *buffers, bounds);
+
+        auto material = std::make_shared<engine::Material>();
+        material->name = "PrototypeMaterial";
+        material->useSpecularGlossModel = false;
+        material->roughness = 0.8f;
+        material->metalness = 0.f;
+        material->enableBaseOrDiffuseTexture = true;
+        material->baseOrDiffuseColor = dm::float3(1.f);
+
+        auto geometry = std::make_shared<engine::MeshGeometry>();
+        geometry->material = material;
+        geometry->numVertices = uint32_t(buffers->positionData.size());
+        geometry->numIndices = uint32_t(buffers->indexData.size());
+        geometry->objectSpaceBounds = bounds;
+
+        auto mesh = std::make_shared<engine::MeshInfo>();
+        mesh->name = "Primitive_" + std::to_string(m_PrimitiveCounter++);
+        mesh->buffers = buffers;
+        mesh->geometries.push_back(geometry);
+        mesh->objectSpaceBounds = bounds;
+        mesh->totalVertices = geometry->numVertices;
+        mesh->totalIndices = geometry->numIndices;
+
+        auto instance = std::make_shared<engine::MeshInstance>(mesh);
+        auto node = m_Scene->GetSceneGraph()->AttachLeafNode(m_Scene->GetSceneGraph()->GetRootNode(), instance);
+        node->SetName(mesh->name);
+        node->SetTranslation(dm::double3(position));
+
+        nvrhi::CommandListHandle cmd = GetDevice()->createCommandList();
+        cmd->open();
+
+        const std::filesystem::path rootDir = app::GetDirectoryWithExecutable().parent_path();
+        const std::filesystem::path texPath = texturePath.empty()
+            ? (rootDir / "media/prototype/Light/texture_01.png")
+            : (rootDir / texturePath);
+        material->baseOrDiffuseTexture = m_TextureCache->LoadTextureFromFile(texPath, true, m_CommonPasses.get(), cmd);
+        material->dirty = true;
+
+        m_Scene->RefreshSceneGraph(GetFrameIndex());
+        m_Scene->RefreshBuffers(cmd, GetFrameIndex());
+
+        nvrhi::rt::AccelStructDesc blasDesc;
+        GetMeshBlasDesc(*mesh, blasDesc);
+        mesh->accelStruct = GetDevice()->createAccelStruct(blasDesc);
+        nvrhi::utils::BuildBottomLevelAccelStruct(cmd, mesh->accelStruct, blasDesc);
+
+        cmd->close();
+        GetDevice()->executeCommandList(cmd);
+    }
+
+private:
+    static uint32_t NormalToSnorm8(const dm::float3& n)
+    {
+        auto pack = [](float v) -> uint32_t { return uint32_t(int(std::clamp(v, -1.f, 1.f) * 127.f)) & 0xffu; };
+        return pack(n.x) | (pack(n.y) << 8) | (pack(n.z) << 16);
+    }
+
+    static void PrimVertex(engine::BufferGroup& b, const dm::float3& p, const dm::float3& n, const dm::float2& uv)
+    {
+        b.positionData.push_back(p);
+        b.normalData.push_back(NormalToSnorm8(n));
+        b.texcoord1Data.push_back(uv);
+    }
+
+    static void PrimQuad(engine::BufferGroup& b, const dm::float3& a, const dm::float3& c1, const dm::float3& c2, const dm::float3& d, const dm::float3& n)
+    {
+        const uint32_t base = uint32_t(b.positionData.size());
+        PrimVertex(b, a, n, dm::float2(0.f, 0.f));
+        PrimVertex(b, c1, n, dm::float2(1.f, 0.f));
+        PrimVertex(b, c2, n, dm::float2(1.f, 1.f));
+        PrimVertex(b, d, n, dm::float2(0.f, 1.f));
+        b.indexData.insert(b.indexData.end(), { base, base + 1, base + 2, base, base + 2, base + 3 });
+    }
+
+    static void GeneratePrimitiveMesh(int type, engine::BufferGroup& b, dm::box3& bounds)
+    {
+        const float PI = dm::PI_f;
+        bounds = dm::box3(dm::float3(-0.5f), dm::float3(0.5f));
+
+        if (type == 0)
+        {
+            const float s = 0.5f;
+            PrimQuad(b, { -s, -s,  s }, {  s, -s,  s }, {  s,  s,  s }, { -s,  s,  s }, { 0, 0, 1 });
+            PrimQuad(b, {  s, -s, -s }, { -s, -s, -s }, { -s,  s, -s }, {  s,  s, -s }, { 0, 0, -1 });
+            PrimQuad(b, {  s, -s,  s }, {  s, -s, -s }, {  s,  s, -s }, {  s,  s,  s }, { 1, 0, 0 });
+            PrimQuad(b, { -s, -s, -s }, { -s, -s,  s }, { -s,  s,  s }, { -s,  s, -s }, { -1, 0, 0 });
+            PrimQuad(b, { -s,  s,  s }, {  s,  s,  s }, {  s,  s, -s }, { -s,  s, -s }, { 0, 1, 0 });
+            PrimQuad(b, { -s, -s, -s }, {  s, -s, -s }, {  s, -s,  s }, { -s, -s,  s }, { 0, -1, 0 });
+        }
+        else if (type == 1)
+        {
+            const uint32_t sides = 32, slices = 20;
+            for (uint32_t y = 0; y <= slices; y++)
+            {
+                const float v = float(y) / float(slices);
+                const float phi = v * PI;
+                for (uint32_t x = 0; x <= sides; x++)
+                {
+                    const float u = float(x) / float(sides);
+                    const float theta = u * 2.f * PI;
+                    const dm::float3 n(std::sin(phi) * std::cos(theta), std::cos(phi), std::sin(phi) * std::sin(theta));
+                    PrimVertex(b, n * 0.5f, n, dm::float2(u, v));
+                }
+            }
+            for (uint32_t y = 0; y < slices; y++)
+                for (uint32_t x = 0; x < sides; x++)
+                {
+                    const uint32_t i0 = y * (sides + 1) + x;
+                    const uint32_t i1 = i0 + 1;
+                    const uint32_t i2 = i0 + (sides + 1);
+                    const uint32_t i3 = i2 + 1;
+                    b.indexData.insert(b.indexData.end(), { i0, i2, i1, i1, i2, i3 });
+                }
+        }
+        else if (type == 2)
+        {
+            PrimQuad(b, { -0.5f, 0.f,  0.5f }, { 0.5f, 0.f,  0.5f }, { 0.5f, 0.f, -0.5f }, { -0.5f, 0.f, -0.5f }, { 0, 1, 0 });
+            bounds = dm::box3(dm::float3(-0.5f, -0.01f, -0.5f), dm::float3(0.5f, 0.01f, 0.5f));
+        }
+        else if (type == 3 || type == 4)
+        {
+            const bool cone = (type == 4);
+            const uint32_t sides = 32;
+            const float r = 0.5f, h = 0.5f;
+            for (uint32_t i = 0; i < sides; i++)
+            {
+                const float a0 = 2.f * PI * float(i) / float(sides);
+                const float a1 = 2.f * PI * float(i + 1) / float(sides);
+                const float u0 = float(i) / float(sides), u1 = float(i + 1) / float(sides);
+                const dm::float3 n0(std::cos(a0), 0.f, std::sin(a0));
+                const dm::float3 n1(std::cos(a1), 0.f, std::sin(a1));
+                const uint32_t base = uint32_t(b.positionData.size());
+                if (cone)
+                {
+                    dm::float3 sn0 = dm::normalize(dm::float3(n0.x, r / (2.f * h), n0.z));
+                    dm::float3 sn1 = dm::normalize(dm::float3(n1.x, r / (2.f * h), n1.z));
+                    PrimVertex(b, { n0.x * r, -h, n0.z * r }, sn0, dm::float2(u0, 0.f));
+                    PrimVertex(b, { n1.x * r, -h, n1.z * r }, sn1, dm::float2(u1, 0.f));
+                    PrimVertex(b, { 0.f, h, 0.f }, dm::normalize(sn0 + sn1), dm::float2((u0 + u1) * 0.5f, 1.f));
+                    b.indexData.insert(b.indexData.end(), { base, base + 1, base + 2 });
+                }
+                else
+                {
+                    PrimVertex(b, { n0.x * r, -h, n0.z * r }, n0, dm::float2(u0, 0.f));
+                    PrimVertex(b, { n1.x * r, -h, n1.z * r }, n1, dm::float2(u1, 0.f));
+                    PrimVertex(b, { n1.x * r,  h, n1.z * r }, n1, dm::float2(u1, 1.f));
+                    PrimVertex(b, { n0.x * r,  h, n0.z * r }, n0, dm::float2(u0, 1.f));
+                    b.indexData.insert(b.indexData.end(), { base, base + 1, base + 2, base, base + 2, base + 3 });
+                }
+            }
+            const float capY = -h;
+            const dm::float3 capN(0.f, -1.f, 0.f);
+            const uint32_t center = uint32_t(b.positionData.size());
+            PrimVertex(b, { 0.f, capY, 0.f }, capN, dm::float2(0.5f, 0.5f));
+            for (uint32_t i = 0; i <= sides; i++)
+            {
+                const float a = 2.f * PI * float(i) / float(sides);
+                PrimVertex(b, { std::cos(a) * r, capY, std::sin(a) * r }, capN, dm::float2(std::cos(a) * 0.5f + 0.5f, std::sin(a) * 0.5f + 0.5f));
+            }
+            for (uint32_t i = 0; i < sides; i++)
+                b.indexData.insert(b.indexData.end(), { center, center + 1 + i + 1, center + 1 + i });
+            if (!cone)
+            {
+                const uint32_t topCenter = uint32_t(b.positionData.size());
+                const dm::float3 topN(0.f, 1.f, 0.f);
+                PrimVertex(b, { 0.f, h, 0.f }, topN, dm::float2(0.5f, 0.5f));
+                for (uint32_t i = 0; i <= sides; i++)
+                {
+                    const float a = 2.f * PI * float(i) / float(sides);
+                    PrimVertex(b, { std::cos(a) * r, h, std::sin(a) * r }, topN, dm::float2(std::cos(a) * 0.5f + 0.5f, std::sin(a) * 0.5f + 0.5f));
+                }
+                for (uint32_t i = 0; i < sides; i++)
+                    b.indexData.insert(b.indexData.end(), { topCenter, topCenter + 1 + i, topCenter + 1 + i + 1 });
+            }
+        }
+    }
+
+public:
 
     bool m_UpdateWindowTitle = true;
 
@@ -1449,7 +1668,7 @@ public:
 
         nvrhi::rt::AccelStructDesc tlasDesc;
         tlasDesc.isTopLevel = true;
-        tlasDesc.topLevelMaxInstances = m_Scene->GetSceneGraph()->GetMeshInstances().size();
+        tlasDesc.topLevelMaxInstances = m_Scene->GetSceneGraph()->GetMeshInstances().size() + 1024;
         m_TopLevelAS = GetDevice()->createAccelStruct(tlasDesc);
     }
 
@@ -1930,6 +2149,12 @@ public:
         m_View.FillPlanarViewConstants(constants.view);
         m_SunLight->irradiance = m_SunEnabled ? 4.f : 0.f;
         m_SunLight->FillLightConstants(constants.light);
+        constants.numExtraLights = 0;
+        for (size_t i = 0; i < m_AddedLights.size() && i < 8; i++)
+        {
+            m_AddedLights[i]->FillLightConstants(constants.extraLights[i]);
+            constants.numExtraLights++;
+        }
         m_CommandList->writeBuffer(m_ConstantBuffer, &constants, sizeof(constants));
 
         ProceduralSkyShaderParameters skyParams = {};

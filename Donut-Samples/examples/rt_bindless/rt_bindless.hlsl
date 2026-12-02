@@ -532,7 +532,15 @@ float computeAO(float3 worldPos, float3 n, uint2 pixelPosition)
     u_SpecRadianceOut[pixelPosition] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(rawReflection, normReflHitDist, true);
     u_SpecFactorOut[pixelPosition] = float4(ms.specularF0, 0);
 
-    return diffuseTerm + specularTerm + ambient + ms.emissiveColor * 1.2;
+    float3 extraLighting = 0;
+    for (uint li = 0; li < g_Const.numExtraLights; li++)
+    {
+        float3 extraDiffuse = 0, extraSpecular = 0;
+        ShadeSurface(g_Const.extraLights[li], ms, worldPos, viewDirection, extraDiffuse, extraSpecular);
+        extraLighting += extraDiffuse + extraSpecular;
+    }
+
+    return diffuseTerm + specularTerm + ambient + ms.emissiveColor * 1.2 + extraLighting;
 }
 
 #if !USE_RAY_QUERY

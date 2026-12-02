@@ -713,6 +713,49 @@ protected:
         GetDevice()->executeCommandList(m_CommandList);
     }
 
+    dm::float3 GetPlacementPosition() const
+    {
+        const dm::float3 camPos = m_Rt.GetCameraPosition();
+        const dm::float3 dir = m_Rt.GetCameraTarget() - camPos;
+        return camPos + dm::normalize(dir) * 3.f;
+    }
+
+    void AddPrimitiveToStage(int type, const char* name)
+    {
+        if (!m_RtReady)
+            return;
+        const dm::float3 pos = GetPlacementPosition();
+        m_Rt.AddPrimitive(type, pos);
+        ecs::Prim prim = m_Stage.CreatePrim();
+        prim.AddAttribute<ecs::NameAttribute>().value = std::string(name) + "_" + std::to_string(m_Stage.GetPrimCount());
+        prim.AddAttribute<ecs::TransformAttribute>().translation = pos;
+        m_Selected = prim.GetEntity();
+        Log(std::string("Added ") + name);
+    }
+
+    void AddLightToStage(bool directional)
+    {
+        if (!m_RtReady)
+            return;
+        const dm::float3 pos = GetPlacementPosition();
+        ecs::Prim prim = m_Stage.CreatePrim();
+        if (directional)
+        {
+            m_Rt.AddDirectionalLight(dm::float3(0.3f, -1.f, 0.2f));
+            prim.AddAttribute<ecs::NameAttribute>().value = "DirectionalLight_" + std::to_string(m_Stage.GetPrimCount());
+            prim.AddAttribute<ecs::DirectionalLightAttribute>();
+        }
+        else
+        {
+            m_Rt.AddPointLight(pos);
+            prim.AddAttribute<ecs::NameAttribute>().value = "PointLight_" + std::to_string(m_Stage.GetPrimCount());
+            prim.AddAttribute<ecs::TagAttribute>().value = "PointLight";
+        }
+        prim.AddAttribute<ecs::TransformAttribute>().translation = pos;
+        m_Selected = prim.GetEntity();
+        Log(directional ? "Added Directional Light" : "Added Point Light");
+    }
+
     void buildUI() override
     {
         if (ImGui::BeginMainMenuBar())
@@ -732,9 +775,35 @@ protected:
                     Play();
                 ImGui::EndMenu();
             }
-            if (ImGui::MenuItem(m_Playing ? (ICON_FA_STOP " Stop") : (ICON_FA_PLAY " Play")))
-                Play();
-            if (ImGui::BeginMenu(ICON_FA_LIGHTBULB " Render"))
+        if (ImGui::MenuItem(m_Playing ? (ICON_FA_STOP " Stop") : (ICON_FA_PLAY " Play")))
+            Play();
+        if (ImGui::BeginMenu(ICON_FA_PLUS " Add"))
+        {
+            if (ImGui::BeginMenu(ICON_FA_LIGHTBULB " Lights"))
+            {
+                if (ImGui::MenuItem("Point Light"))
+                    AddLightToStage(false);
+                if (ImGui::MenuItem("Directional Light"))
+                    AddLightToStage(true);
+                ImGui::EndMenu();
+            }
+            if (ImGui::BeginMenu(ICON_FA_CUBE " Primitives"))
+            {
+                if (ImGui::MenuItem("Cube"))
+                    AddPrimitiveToStage(0, "Cube");
+                if (ImGui::MenuItem("Sphere"))
+                    AddPrimitiveToStage(1, "Sphere");
+                if (ImGui::MenuItem("Plane"))
+                    AddPrimitiveToStage(2, "Plane");
+                if (ImGui::MenuItem("Cylinder"))
+                    AddPrimitiveToStage(3, "Cylinder");
+                if (ImGui::MenuItem("Cone"))
+                    AddPrimitiveToStage(4, "Cone");
+                ImGui::EndMenu();
+            }
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu(ICON_FA_LIGHTBULB " Render"))
             {
                 if (ImGui::MenuItem("Ray Tracing", nullptr, m_RtEnabled, m_RtReady && !m_Playing))
                     SetRtEnabled(!m_RtEnabled);

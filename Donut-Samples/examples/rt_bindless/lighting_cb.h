@@ -32,6 +32,12 @@ struct LightingConstants
 
     LightConstants light;
     PlanarViewConstants view;
+
+    uint numExtraLights;
+    uint extraLightPad0;
+    uint extraLightPad1;
+    uint extraLightPad2;
+    LightConstants extraLights[8];
 };
 
 #endif // LIGHTING_CB_H
