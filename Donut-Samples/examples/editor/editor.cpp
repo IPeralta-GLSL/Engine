@@ -276,6 +276,7 @@ public:
             m_Rt.SetCmaa2Enabled(true);
             m_Rt.SetCameraRotateMouseButton(GLFW_MOUSE_BUTTON_RIGHT);
             m_Rt.FrameCamera();
+            RestoreAddedObjects();
             Log("RT viewport renderer ready (same render as engine)");
         }
         else
@@ -303,6 +304,13 @@ public:
                 });
         }
 #endif
+
+        if (!ecs::AttributeRegistry::Get().IsRegistered("Primitive"))
+        {
+            ecs::AttributeRegistry::Get().RegisterAttribute<ecs::PrimitiveAttribute>("Primitive",
+                [](const ecs::PrimitiveAttribute& a, Json::Value& out) { out["type"] = a.type; },
+                [](const Json::Value& in) { ecs::PrimitiveAttribute a; a.type = in.get("type", 0).asInt(); return a; });
+        }
 
         for (ecs::Prim prim : m_Stage.GetPrims())
         {
@@ -341,6 +349,13 @@ public:
         {
             m_StageFile = path;
             m_Selected = entt::null;
+            m_AddedObjects.clear();
+            m_PrePlayTransforms.clear();
+            if (m_RtReady)
+            {
+                m_Rt.LoadStageFile(path);
+                RestoreAddedObjects();
+            }
             Log("Loaded stage: " + path.generic_string());
             RefreshContent();
         }
@@ -369,6 +384,23 @@ public:
         {
             m_Rt.SetAnimationsEnabled(false);
             m_Rt.SetPhysicsEnabled(false);
+            for (const auto& [entity, saved] : m_PrePlayTransforms)
+            {
+                ecs::Prim prim(m_Stage.GetRegistry(), entity);
+                if (prim.IsValid() && prim.HasAttribute<ecs::TransformAttribute>())
+                    prim.GetAttribute<ecs::TransformAttribute>() = saved;
+            }
+            m_PrePlayTransforms.clear();
+            SyncAddedObjects();
+            for (const auto& [entity, objName] : m_AddedObjects)
+            {
+                ecs::Prim prim(m_Stage.GetRegistry(), entity);
+                if (prim.IsValid() && prim.HasAttribute<ecs::TransformAttribute>())
+                {
+                    const auto& t = prim.GetAttribute<ecs::TransformAttribute>();
+                    m_Rt.SetPhysicsBodyTransform(objName, t.translation, t.rotation);
+                }
+            }
             m_Rt.SetCameraLookAt(m_PrevCamPos, m_PrevCamTarget);
             m_Playing = false;
             Log("Stopped");
@@ -394,6 +426,7 @@ public:
             if (prim.IsValid() && prim.HasAttribute<ecs::TransformAttribute>())
             {
                 const auto& t = prim.GetAttribute<ecs::TransformAttribute>();
+                m_PrePlayTransforms[entity] = t;
                 m_Rt.SetPhysicsBodyTransform(objName, t.translation, t.rotation);
             }
         }
@@ -459,6 +492,11 @@ public:
         const bool imguiConsumed = ImGui_Renderer::KeyboardUpdate(key, scancode, action, mods);
         if (ImGui::GetIO().WantCaptureKeyboard)
             return true;
+        if (action == GLFW_PRESS && (mods & GLFW_MOD_CONTROL) && !m_Playing)
+        {
+            if (key == GLFW_KEY_Z) { Undo(); return true; }
+            if (key == GLFW_KEY_Y) { Redo(); return true; }
+        }
         if (key == GLFW_KEY_F8 && action == GLFW_PRESS && m_RtReady && !m_Playing)
         {
             SetRtEnabled(!m_RtEnabled);
@@ -789,6 +827,7 @@ protected:
         ecs::Prim prim = m_Stage.CreatePrim();
         prim.AddAttribute<ecs::NameAttribute>().value = objName;
         prim.AddAttribute<ecs::TransformAttribute>().translation = pos;
+        prim.AddAttribute<ecs::PrimitiveAttribute>().type = type;
         m_AddedObjects[prim.GetEntity()] = objName;
         m_Selected = prim.GetEntity();
         Log(std::string("Added ") + name);
@@ -849,6 +888,41 @@ protected:
         auto objIt = m_AddedObjects.find(prim.GetEntity());
         if (objIt != m_AddedObjects.end())
             m_Rt.RemovePhysicsBody(objIt->second);
+    }
+
+    void RestoreAddedObjects()
+    {
+        if (!m_RtReady)
+            return;
+        for (ecs::Prim prim : m_Stage.GetPrims())
+        {
+            if (!prim.HasAttribute<ecs::TransformAttribute>())
+                continue;
+            const auto& t = prim.GetAttribute<ecs::TransformAttribute>();
+            if (prim.HasAttribute<ecs::PrimitiveAttribute>())
+            {
+                const auto& p = prim.GetAttribute<ecs::PrimitiveAttribute>();
+                const std::string objName = m_Rt.AddPrimitive(p.type, t.translation);
+                prim.AddAttribute<ecs::NameAttribute>().value = objName;
+                m_AddedObjects[prim.GetEntity()] = objName;
+                if (prim.HasAttribute<ecs::JoltPhysicsAttribute>())
+                    ApplyPhysicsAttribute(prim);
+            }
+            else if (prim.HasAttribute<ecs::TagAttribute>() && prim.GetAttribute<ecs::TagAttribute>().value == "PointLight")
+            {
+                const std::string objName = m_Rt.AddPointLight(t.translation);
+                prim.AddAttribute<ecs::NameAttribute>().value = objName;
+                m_AddedObjects[prim.GetEntity()] = objName;
+            }
+            else if (prim.HasAttribute<ecs::DirectionalLightAttribute>() && prim.HasAttribute<ecs::NameAttribute>() &&
+                     prim.GetAttribute<ecs::NameAttribute>().value.rfind("DirectionalLight_", 0) == 0)
+            {
+                const auto& l = prim.GetAttribute<ecs::DirectionalLightAttribute>();
+                const std::string objName = m_Rt.AddDirectionalLight(l.direction, l.color, l.irradiance);
+                prim.AddAttribute<ecs::NameAttribute>().value = objName;
+                m_AddedObjects[prim.GetEntity()] = objName;
+            }
+        }
     }
 
     void buildUI() override
@@ -1282,7 +1356,16 @@ protected:
                 m_DragStartCamTarget = prim.GetAttribute<ecs::CameraAttribute>().target;
         }
         if (m_GizmoActive != 0 && !ImGui::IsMouseDown(ImGuiMouseButton_Left))
+        {
+            ecs::Prim dragPrim(m_Stage.GetRegistry(), m_DragEntity);
+            if (dragPrim.IsValid() && dragPrim.HasAttribute<ecs::TransformAttribute>())
+            {
+                const auto& current = dragPrim.GetAttribute<ecs::TransformAttribute>();
+                m_UndoStack.push_back({ m_DragEntity, m_DragStartTransform, current });
+                m_RedoStack.clear();
+            }
             m_GizmoActive = 0;
+        }
         if (m_GizmoActive == 0)
         {
             drawList->PopClipRect();
@@ -1439,6 +1522,45 @@ protected:
         ImGui::End();
     }
 
+    struct TransformChange { entt::entity entity; ecs::TransformAttribute before; ecs::TransformAttribute after; };
+
+    void ApplyTransformChange(const TransformChange& c, bool useAfter)
+    {
+        ecs::Prim prim(m_Stage.GetRegistry(), c.entity);
+        if (!prim.IsValid() || !prim.HasAttribute<ecs::TransformAttribute>())
+            return;
+        prim.GetAttribute<ecs::TransformAttribute>() = useAfter ? c.after : c.before;
+        SyncAddedObjects();
+        auto objIt = m_AddedObjects.find(c.entity);
+        if (objIt != m_AddedObjects.end())
+        {
+            const auto& t = prim.GetAttribute<ecs::TransformAttribute>();
+            m_Rt.SetPhysicsBodyTransform(objIt->second, t.translation, t.rotation);
+        }
+    }
+
+    void Undo()
+    {
+        if (m_UndoStack.empty())
+            return;
+        TransformChange c = m_UndoStack.back();
+        m_UndoStack.pop_back();
+        ApplyTransformChange(c, false);
+        m_RedoStack.push_back(c);
+        Log("Undo");
+    }
+
+    void Redo()
+    {
+        if (m_RedoStack.empty())
+            return;
+        TransformChange c = m_RedoStack.back();
+        m_RedoStack.pop_back();
+        ApplyTransformChange(c, true);
+        m_UndoStack.push_back(c);
+        Log("Redo");
+    }
+
     void DrawAttributePanel()
     {
         ImGui::Begin("Attribute");
@@ -1565,6 +1687,13 @@ protected:
                 ApplyPhysicsAttribute(prim);
             if (ImGui::SliderFloat("Restitution", &a.restitution, 0.f, 1.f))
                 ApplyPhysicsAttribute(prim);
+        }
+        else if (name == "Primitive")
+        {
+            const auto& a = prim.GetAttribute<ecs::PrimitiveAttribute>();
+            const char* types[] = { "Cube", "Sphere", "Plane", "Cylinder", "Cone" };
+            const int t = (a.type >= 0 && a.type < 5) ? a.type : 0;
+            ImGui::Text("Type: %s", types[t]);
         }
     }
 
@@ -1774,6 +1903,9 @@ private:
     bool m_ShowSaveDialog = false;
     entt::entity m_Selected = entt::null;
     std::unordered_map<entt::entity, std::string> m_AddedObjects;
+    std::unordered_map<entt::entity, ecs::TransformAttribute> m_PrePlayTransforms;
+    std::vector<TransformChange> m_UndoStack;
+    std::vector<TransformChange> m_RedoStack;
     std::vector<std::string> m_Log;
     bool m_LogScroll = false;
     bool m_DockInitialized = false;

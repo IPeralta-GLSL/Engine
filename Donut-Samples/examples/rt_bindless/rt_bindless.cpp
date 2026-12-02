@@ -815,6 +815,7 @@ private:
     engine::PlanarView m_RasterView;
 
     std::unique_ptr<ecs::Stage> m_EcsStage;
+    std::filesystem::path m_CurrentModelPath;
     std::shared_ptr<StagePanelUI> m_StageUI;
     bool m_StageUIAdded = false;
 
@@ -957,6 +958,47 @@ public:
             m_PhysicsBodies.erase(it);
         }
 #endif
+    }
+
+    bool LoadStageFile(const std::filesystem::path& stagePath)
+    {
+        if (!m_EcsStage)
+            m_EcsStage = std::make_unique<ecs::Stage>();
+        if (!m_EcsStage->Load(stagePath))
+            return false;
+
+        for (auto& [name, node] : m_AddedNodes)
+        {
+            if (node)
+                m_Scene->GetSceneGraph()->Detach(node);
+        }
+        m_AddedNodes.clear();
+        m_AddedLights.clear();
+        m_PrimitiveTypes.clear();
+#ifdef DONUT_WITH_JOLT
+        for (auto& [name, id] : m_PhysicsBodies)
+            m_Physics.RemoveBody(id);
+        m_PhysicsBodies.clear();
+#endif
+
+        for (ecs::Prim prim : m_EcsStage->GetPrims())
+        {
+            if (prim.HasAttribute<ecs::CameraAttribute>())
+            {
+                const auto& cam = prim.GetAttribute<ecs::CameraAttribute>();
+                m_Camera.LookAt(cam.position, cam.target, cam.up);
+            }
+            if (prim.HasAttribute<ecs::DirectionalLightAttribute>())
+            {
+                const auto& light = prim.GetAttribute<ecs::DirectionalLightAttribute>();
+                m_SunLight->SetDirection(dm::double3(light.direction));
+                m_SunLight->color = light.color;
+                m_SunLight->irradiance = light.irradiance;
+                m_SunLight->angularSize = light.angularSize;
+            }
+        }
+
+        return true;
     }
 
     std::string AddPrimitive(int type, const dm::float3& position, const std::string& texturePath = "")
@@ -1492,6 +1534,7 @@ public:
         
         SetAsynchronousLoadingEnabled(false);
         BeginLoadingScene(nativeFS, sceneFileName);
+        m_CurrentModelPath = sceneFileName;
 
         m_SunLight = std::make_shared<engine::DirectionalLight>();
         m_Scene->GetSceneGraph()->AttachLeafNode(m_Scene->GetSceneGraph()->GetRootNode(), m_SunLight);

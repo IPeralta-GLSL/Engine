@@ -157,8 +157,6 @@ namespace donut::app
             { GLFW_KEY_RIGHT, KeyboardControls::YawRight },
             { GLFW_KEY_UP, KeyboardControls::PitchUp },
             { GLFW_KEY_DOWN, KeyboardControls::PitchDown },
-            { GLFW_KEY_Z, KeyboardControls::RollLeft },
-            { GLFW_KEY_C, KeyboardControls::RollRight },
             { GLFW_KEY_LEFT_SHIFT, KeyboardControls::SpeedUp },
             { GLFW_KEY_RIGHT_SHIFT, KeyboardControls::SpeedUp },
             { GLFW_KEY_LEFT_CONTROL, KeyboardControls::SlowDown },

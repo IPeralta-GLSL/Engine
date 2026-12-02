@@ -71,6 +71,11 @@ namespace donut::ecs
         float restitution = 0.1f;
     };
 
+    struct PrimitiveAttribute
+    {
+        int type = 0;
+    };
+
     
     
     class AttributeRegistry

@@ -130,7 +130,9 @@ public:
         JPH::BodyID bodyId(id);
         if (!bi.IsAdded(bodyId))
             return;
-        bi.SetPositionAndRotation(bodyId, JPH::RVec3(JPH::Real(pos.x), JPH::Real(pos.y), JPH::Real(pos.z)), JPH::Quat(rot.x, rot.y, rot.z, rot.w), JPH::EActivation::DontActivate);
+        bi.SetPositionAndRotation(bodyId, JPH::RVec3(JPH::Real(pos.x), JPH::Real(pos.y), JPH::Real(pos.z)), JPH::Quat(rot.x, rot.y, rot.z, rot.w), JPH::EActivation::Activate);
+        bi.SetLinearVelocity(bodyId, JPH::Vec3::sZero());
+        bi.SetAngularVelocity(bodyId, JPH::Vec3::sZero());
     }
 
 private:
