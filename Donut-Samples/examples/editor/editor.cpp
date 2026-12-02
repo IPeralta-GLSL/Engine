@@ -351,6 +351,11 @@ public:
             m_Selected = entt::null;
             m_AddedObjects.clear();
             m_PrePlayTransforms.clear();
+            m_UndoStack.clear();
+            m_RedoStack.clear();
+            m_GizmoActive = 0;
+            m_GizmoHover = 0;
+            m_DragEntity = entt::null;
             if (m_RtReady)
             {
                 m_Rt.LoadStageFile(path);
