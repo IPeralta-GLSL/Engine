@@ -590,6 +590,7 @@ void RayGen()
         u_DirectOut[pixelPosition] = float4(0.0, 0.0, 0.0, 0.0);
         u_VisOut[pixelPosition] = 1.0;
         u_GeomNormalOut[pixelPosition] = float4(0.0, 0.0, 0.0, 0.0);
+        u_MvOut[pixelPosition] = float2(0.0, 0.0);
         return;
     }
 

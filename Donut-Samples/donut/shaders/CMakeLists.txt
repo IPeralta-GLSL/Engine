@@ -105,3 +105,19 @@ threshold_compile_shaders_all_platforms(
     SHADERMAKE_OPTIONS ${shadermake_options}
     SLANG
 )
+
+file(GLOB fsr3_pass_shaders "fsr3/passes/*.hlsl")
+file(GLOB_RECURSE fsr3_headers "fsr3/FidelityFX/*.h")
+
+threshold_compile_shaders(
+    TARGET threshold_fsr3_shaders
+    PROJECT_NAME "FSR3"
+    CONFIG ${CMAKE_CURRENT_LIST_DIR}/fsr3/shaders.cfg
+    SOURCES ${fsr3_pass_shaders} ${fsr3_headers}
+    FOLDER "Donut/FSR3"
+    INCLUDES ${CMAKE_CURRENT_LIST_DIR}/fsr3/FidelityFX/upscalers/fsr3/include/gpu
+    IGNORE_INCLUDES ffx_core_glsl.h
+    DXIL_SLANG ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/shaders/fsr3/dxil
+    SPIRV_SLANG ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/shaders/fsr3/spirv
+    SHADERMAKE_OPTIONS "--slangHLSL --matrixRowMajor --flatten -D FFX_GPU=1 -D FFX_HLSL=1 -D FFX_HLSL_SM=62 -D FFX_HALF=0 -D FFX_FSR3UPSCALER_OPTION_HDR_COLOR_INPUT=1 -D FFX_FSR3UPSCALER_OPTION_LOW_RESOLUTION_MOTION_VECTORS=1 -D FFX_FSR3UPSCALER_OPTION_INVERTED_DEPTH=1 -D FFX_FSR3UPSCALER_OPTION_APPLY_SHARPENING=0"
+)

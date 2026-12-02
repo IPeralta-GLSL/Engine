@@ -32,6 +32,7 @@
 #include <donut/engine/FramebufferFactory.h>
 #include <donut/render/BloomPass.h>
 #include <donut/render/ToneMappingPasses.h>
+#include <donut/render/Fsr3UpscalerPass.h>
 #include <donut/render/SkyPass.h>
 #include <donut/render/SsaoPass.h>
 #include <donut/render/ForwardShadingPass.h>
@@ -779,6 +780,19 @@ private:
     std::shared_ptr<engine::DirectionalLight> m_SunLight;
     std::unique_ptr<engine::BindingCache> m_BindingCache;
 
+    bool m_EnableFsr = false;
+    float m_FsrRenderScale = 0.67f;
+    std::unique_ptr<render::Fsr3UpscalerPass> m_Fsr3;
+    nvrhi::TextureHandle m_FsrHdrOutput;
+    nvrhi::TextureHandle m_FsrDeviceDepth;
+    std::shared_ptr<engine::FramebufferFactory> m_FsrHdrFramebuffer;
+    engine::PlanarView m_FsrDisplayView;
+    dm::float2 m_FsrJitter = dm::float2(0.f);
+    dm::float2 m_FsrPrevJitter = dm::float2(0.f);
+    uint32_t m_FsrJitterIndex = 0;
+    nvrhi::BindingLayoutHandle m_FsrDepthLayout;
+    nvrhi::ComputePipelineHandle m_FsrDepthPipeline;
+
     std::unique_ptr<render::ForwardShadingPass> m_ForwardPass;
     std::unique_ptr<render::InstancedOpaqueDrawStrategy> m_OpaqueDrawStrategy;
     std::unique_ptr<render::TransparentDrawStrategy> m_TransparentDrawStrategy;
@@ -804,6 +818,22 @@ public:
     void SetBloomEnabled(bool enabled) { m_EnableBloom = enabled; }
     void SetToneMappingEnabled(bool enabled) { m_EnableToneMapping = enabled; }
     void SetShadowDenoiseEnabled(bool enabled) { m_EnableShadowDenoise = enabled; }
+    void SetFsrEnabled(bool enabled)
+    {
+        if (m_EnableFsr != enabled)
+        {
+            m_EnableFsr = enabled;
+            BackBufferResizing();
+        }
+    }
+    void SetFsrRenderScale(float scale)
+    {
+        if (m_FsrRenderScale != scale)
+        {
+            m_FsrRenderScale = scale;
+            BackBufferResizing();
+        }
+    }
 
     bool m_UpdateWindowTitle = true;
 
@@ -942,6 +972,26 @@ public:
 		m_ShaderFactory = std::make_shared<engine::ShaderFactory>(GetDevice(), m_RootFS, "/shaders");
 		m_CommonPasses = std::make_shared<engine::CommonRenderPasses>(GetDevice(), m_ShaderFactory);
         m_BindingCache = std::make_unique<engine::BindingCache>(GetDevice());
+
+        std::filesystem::path fsr3ShaderPath = app::GetDirectoryWithExecutable() / "shaders/fsr3" / app::GetShaderTypeName(GetDevice()->getGraphicsAPI());
+        m_RootFS->mount("/shaders/fsr3", fsr3ShaderPath);
+        m_Fsr3 = std::make_unique<render::Fsr3UpscalerPass>(GetDevice(), *m_ShaderFactory, "fsr3");
+
+        nvrhi::BindingLayoutDesc fsrDepthLayoutDesc;
+        fsrDepthLayoutDesc.visibility = nvrhi::ShaderType::Compute;
+        fsrDepthLayoutDesc.bindings = {
+            nvrhi::BindingLayoutItem::Texture_SRV(0),
+            nvrhi::BindingLayoutItem::Texture_UAV(0)
+        };
+        m_FsrDepthLayout = GetDevice()->createBindingLayout(fsrDepthLayoutDesc);
+        nvrhi::ShaderHandle fsrDepthShader = m_ShaderFactory->CreateShader("fsr3/fsr_prepare_depth.hlsl", "main", nullptr, nvrhi::ShaderType::Compute);
+        if (fsrDepthShader)
+        {
+            nvrhi::ComputePipelineDesc fsrDepthPipelineDesc;
+            fsrDepthPipelineDesc.bindingLayouts = { m_FsrDepthLayout };
+            fsrDepthPipelineDesc.CS = fsrDepthShader;
+            m_FsrDepthPipeline = GetDevice()->createComputePipeline(fsrDepthPipelineDesc);
+        }
 
         nvrhi::BindingLayoutDesc compositeLayoutDesc;
         compositeLayoutDesc.visibility = nvrhi::ShaderType::Compute;
@@ -1513,6 +1563,12 @@ public:
         m_RasterFramebuffer.reset();
         m_RasterSkyPass.reset();
         m_ForwardPass.reset();
+        m_FsrHdrOutput = nullptr;
+        m_FsrDeviceDepth = nullptr;
+        m_FsrHdrFramebuffer.reset();
+        m_FsrJitterIndex = 0;
+        m_FsrJitter = dm::float2(0.f);
+        m_FsrPrevJitter = dm::float2(0.f);
         m_BindingCache->Clear();
     }
 
@@ -1520,11 +1576,16 @@ public:
     {
         const auto& fbinfo = framebuffer->getFramebufferInfo();
 
+        const bool fsrEnabled = m_EnableFsr && m_Fsr3;
+        const float fsrScale = fsrEnabled ? std::clamp(m_FsrRenderScale, 0.25f, 1.f) : 1.f;
+        const uint32_t renderWidth = std::max(1u, uint32_t(float(fbinfo.width) * fsrScale));
+        const uint32_t renderHeight = std::max(1u, uint32_t(float(fbinfo.height) * fsrScale));
+
         if (!m_ColorBuffer)
         {
             nvrhi::TextureDesc desc;
-            desc.width = fbinfo.width;
-            desc.height = fbinfo.height;
+            desc.width = renderWidth;
+            desc.height = renderHeight;
             desc.isUAV = true;
             desc.isRenderTarget = true;
             desc.keepInitialState = true;
@@ -1534,6 +1595,8 @@ public:
             m_ColorBuffer = GetDevice()->createTexture(desc);
 
             nvrhi::TextureDesc ldrDesc = desc;
+            ldrDesc.width = fbinfo.width;
+            ldrDesc.height = fbinfo.height;
             ldrDesc.format = nvrhi::Format::SRGBA8_UNORM;
             ldrDesc.isUAV = false;
             ldrDesc.initialState = nvrhi::ResourceStates::RenderTarget;
@@ -1625,9 +1688,9 @@ public:
                 m_Moments[i] = GetDevice()->createTexture(historyDesc);
             }
 
-            const uint32_t tilesX = dm::div_ceil(fbinfo.width, 8);
-            const uint32_t maskTilesY = dm::div_ceil(fbinfo.height, 4);
-            const uint32_t metaTilesY = dm::div_ceil(fbinfo.height, 8);
+            const uint32_t tilesX = dm::div_ceil(renderWidth, 8);
+            const uint32_t maskTilesY = dm::div_ceil(renderHeight, 4);
+            const uint32_t metaTilesY = dm::div_ceil(renderHeight, 8);
 
             nvrhi::TextureDesc tileDesc = historyDesc;
             tileDesc.format = nvrhi::Format::R32_UINT;
@@ -1639,6 +1702,37 @@ public:
             tileDesc.height = metaTilesY;
             tileDesc.debugName = "TileMeta";
             m_TileMeta = GetDevice()->createTexture(tileDesc);
+
+            if (fsrEnabled)
+            {
+                nvrhi::TextureDesc fsrDesc;
+                fsrDesc.width = fbinfo.width;
+                fsrDesc.height = fbinfo.height;
+                fsrDesc.format = nvrhi::Format::RGBA16_FLOAT;
+                fsrDesc.isUAV = true;
+                fsrDesc.isRenderTarget = true;
+                fsrDesc.keepInitialState = true;
+                fsrDesc.initialState = nvrhi::ResourceStates::UnorderedAccess;
+                fsrDesc.debugName = "FsrHdrOutput";
+                m_FsrHdrOutput = GetDevice()->createTexture(fsrDesc);
+
+                fsrDesc.width = renderWidth;
+                fsrDesc.height = renderHeight;
+                fsrDesc.format = nvrhi::Format::R32_FLOAT;
+                fsrDesc.isRenderTarget = false;
+                fsrDesc.debugName = "FsrDeviceDepth";
+                m_FsrDeviceDepth = GetDevice()->createTexture(fsrDesc);
+
+                m_FsrHdrFramebuffer = std::make_shared<engine::FramebufferFactory>(GetDevice());
+                m_FsrHdrFramebuffer->RenderTargets = { m_FsrHdrOutput };
+
+                render::Fsr3UpscalerPass::InitParameters fsrInit;
+                fsrInit.inputWidth = renderWidth;
+                fsrInit.inputHeight = renderHeight;
+                fsrInit.outputWidth = fbinfo.width;
+                fsrInit.outputHeight = fbinfo.height;
+                m_Fsr3->Init(fsrInit);
+            }
 
             m_HistoryIndex = 0;
             m_HasPrevViewProj = false;
@@ -1671,15 +1765,15 @@ public:
             {
                 NrdPass::CreateParameters nrdParams;
                 nrdParams.device = GetDevice();
-                nrdParams.width = fbinfo.width;
-                nrdParams.height = fbinfo.height;
+                nrdParams.width = renderWidth;
+                nrdParams.height = renderHeight;
                 nrdParams.denoisers = { { m_NrdSigmaId, nrd::Denoiser::SIGMA_SHADOW }, { m_NrdReblurId, nrd::Denoiser::REBLUR_SPECULAR } };
                 if (!m_Nrd.Init(nrdParams))
                     m_EnableNrd = false;
             }
 
             render::SsaoPass::CreateParameters ssaoCreateParams;
-            ssaoCreateParams.dimensions = dm::int2(fbinfo.width, fbinfo.height);
+            ssaoCreateParams.dimensions = dm::int2(renderWidth, renderHeight);
             ssaoCreateParams.inputLinearDepth = true;
             ssaoCreateParams.octEncodedNormals = false;
             ssaoCreateParams.directionalOcclusion = false;
@@ -1790,9 +1884,25 @@ public:
             }
         }
 
-        nvrhi::Viewport windowViewport(float(fbinfo.width), float(fbinfo.height));
+        nvrhi::Viewport windowViewport(static_cast<float>(renderWidth), static_cast<float>(renderHeight));
         m_View.SetViewport(windowViewport);
         m_View.SetMatrices(m_Camera.GetWorldToViewMatrix(), perspProjD3DStyleReverse(dm::PI_f * 0.25f, windowViewport.width() / windowViewport.height(), 0.1f));
+        if (fsrEnabled)
+        {
+            auto halton = [](uint32_t index, uint32_t base) {
+                float f = 1.f, result = 0.f;
+                for (uint32_t i = index; i > 0;) { f /= float(base); result += f * float(i % base); i /= base; }
+                return result;
+            };
+            m_FsrPrevJitter = m_FsrJitter;
+            m_FsrJitterIndex++;
+            m_FsrJitter = dm::float2(halton(m_FsrJitterIndex, 2) - 0.5f, halton(m_FsrJitterIndex, 3) - 0.5f);
+            m_View.SetPixelOffset(m_FsrJitter);
+        }
+        else
+        {
+            m_View.SetPixelOffset(dm::float2(0.f));
+        }
         m_View.UpdateCache();
 
         if (m_StageUI)
@@ -1861,8 +1971,8 @@ public:
         shadowConstants.prevViewProj = m_HasPrevViewProj ? m_PrevViewProj : viewProj;
         shadowConstants.prevClipToView = m_HasPrevViewProj ? m_PrevClipToView : viewConstants.matClipToView;
         shadowConstants.texSize = dm::float4(
-            float(fbinfo.width), float(fbinfo.height),
-            1.f / float(fbinfo.width), 1.f / float(fbinfo.height));
+            float(renderWidth), float(renderHeight),
+            1.f / float(renderWidth), 1.f / float(renderHeight));
         shadowConstants.clipToView = dm::float4(
             projection[2].w / projection[0].x,
             projection[2].w / projection[1].y, 0.f, 0.f);
@@ -1870,7 +1980,7 @@ public:
             float(GetFrameIndex()),
             m_HasPrevViewProj ? 0.f : 1.f,
             0.01f,
-            0.001f * (1080.f / float(fbinfo.height)));
+            0.001f * (1080.f / float(renderHeight)));
         shadowConstants.filter = dm::float4(1.f, 0.f, 0.f, 0.f);
 
         m_PrevViewProj = viewProj;
@@ -1885,8 +1995,8 @@ public:
             m_CommandList->setRayTracingState(state);
 
             nvrhi::rt::DispatchRaysArguments args;
-            args.width = fbinfo.width;
-            args.height = fbinfo.height;
+            args.width = renderWidth;
+            args.height = renderHeight;
             m_CommandList->dispatchRays(args);
         }
         else if (m_ComputePipeline)
@@ -1897,8 +2007,8 @@ public:
             m_CommandList->setComputeState(state);
 
             m_CommandList->dispatch(
-                dm::div_ceil(fbinfo.width, 16),
-                dm::div_ceil(fbinfo.height, 16));
+                dm::div_ceil(renderWidth, 16),
+                dm::div_ceil(renderHeight, 16));
         }
 
         if (m_EnableNrd && m_NrdShadow)
@@ -1917,10 +2027,17 @@ public:
             toColumnMajor(m_HasPrevViewProj ? m_PrevProjection : projection, commonSettings.viewToClipMatrixPrev);
             toColumnMajor(worldToView, commonSettings.worldToViewMatrix);
             toColumnMajor(m_HasPrevViewProj ? m_PrevWorldToView : worldToView, commonSettings.worldToViewMatrixPrev);
-            commonSettings.resourceSize[0] = commonSettings.rectSize[0] = uint16_t(fbinfo.width);
-            commonSettings.resourceSize[1] = commonSettings.rectSize[1] = uint16_t(fbinfo.height);
-            commonSettings.resourceSizePrev[0] = commonSettings.rectSizePrev[0] = uint16_t(fbinfo.width);
-            commonSettings.resourceSizePrev[1] = commonSettings.rectSizePrev[1] = uint16_t(fbinfo.height);
+            commonSettings.resourceSize[0] = commonSettings.rectSize[0] = uint16_t(renderWidth);
+            commonSettings.resourceSize[1] = commonSettings.rectSize[1] = uint16_t(renderHeight);
+            commonSettings.resourceSizePrev[0] = commonSettings.rectSizePrev[0] = uint16_t(renderWidth);
+            commonSettings.resourceSizePrev[1] = commonSettings.rectSizePrev[1] = uint16_t(renderHeight);
+            if (fsrEnabled)
+            {
+                commonSettings.cameraJitter[0] = m_FsrJitter.x / float(renderWidth);
+                commonSettings.cameraJitter[1] = m_FsrJitter.y / float(renderHeight);
+                commonSettings.cameraJitterPrev[0] = m_FsrPrevJitter.x / float(renderWidth);
+                commonSettings.cameraJitterPrev[1] = m_FsrPrevJitter.y / float(renderHeight);
+            }
             commonSettings.denoisingRange = 1000.f;
             commonSettings.disocclusionThreshold = 0.01f;
             commonSettings.frameIndex = GetFrameIndex();
@@ -1966,10 +2083,10 @@ public:
 
             m_SsaoPass->Render(m_CommandList, m_SsaoParams, m_View);
 
-            const uint32_t passWidth = dm::div_ceil(fbinfo.width, 8);
-            const uint32_t passHeight = dm::div_ceil(fbinfo.height, 8);
-            const uint32_t tilesX = dm::div_ceil(fbinfo.width, 8);
-            const uint32_t maskTilesY = dm::div_ceil(fbinfo.height, 4);
+            const uint32_t passWidth = dm::div_ceil(renderWidth, 8);
+            const uint32_t passHeight = dm::div_ceil(renderHeight, 8);
+            const uint32_t tilesX = dm::div_ceil(renderWidth, 8);
+            const uint32_t maskTilesY = dm::div_ceil(renderHeight, 4);
 
             bool denoiseRan = false;
 
@@ -2023,9 +2140,48 @@ public:
             m_CommandList->dispatch(passWidth, passHeight, 1);
         }
 
+        nvrhi::ITexture* finalHdrColor = m_ColorBuffer;
+        engine::ICompositeView* finalView = &m_View;
+        std::shared_ptr<engine::FramebufferFactory> finalHdrFramebuffer = m_HdrFramebuffer;
+
+        if (fsrEnabled && m_FsrHdrOutput && m_FsrDeviceDepth && m_FsrDepthPipeline && m_Fsr3->IsInitialized())
+        {
+            nvrhi::BindingSetDesc depthSetDesc;
+            depthSetDesc.bindings = {
+                nvrhi::BindingSetItem::Texture_SRV(0, m_GBufferDepth),
+                nvrhi::BindingSetItem::Texture_UAV(0, m_FsrDeviceDepth)
+            };
+            nvrhi::BindingSetHandle depthSet = GetDevice()->createBindingSet(depthSetDesc, m_FsrDepthLayout);
+            nvrhi::ComputeState depthState;
+            depthState.pipeline = m_FsrDepthPipeline;
+            depthState.bindings = { depthSet };
+            m_CommandList->setComputeState(depthState);
+            m_CommandList->dispatch(dm::div_ceil(renderWidth, 8), dm::div_ceil(renderHeight, 8), 1);
+
+            m_FsrDisplayView = m_View;
+            m_FsrDisplayView.SetViewport(nvrhi::Viewport(float(fbinfo.width), float(fbinfo.height)));
+            m_FsrDisplayView.SetPixelOffset(dm::float2(0.f));
+            m_FsrDisplayView.UpdateCache();
+
+            render::Fsr3UpscalerPass::EvaluateParameters fsrParams;
+            fsrParams.inputColor = m_ColorBuffer;
+            fsrParams.inputDepth = m_FsrDeviceDepth;
+            fsrParams.motionVectors = m_NrdMV;
+            fsrParams.outputColor = m_FsrHdrOutput;
+            fsrParams.motionVectorsInUvSpace = true;
+            fsrParams.cameraNear = 0.1f;
+            fsrParams.cameraFovY = dm::PI_f * 0.25f;
+            fsrParams.resetHistory = !m_HasPrevViewProj;
+            m_Fsr3->Evaluate(m_CommandList, fsrParams, m_View);
+
+            finalHdrColor = m_FsrHdrOutput;
+            finalView = &m_FsrDisplayView;
+            finalHdrFramebuffer = m_FsrHdrFramebuffer;
+        }
+
         if (m_EnableBloom && m_BloomPass)
         {
-            m_BloomPass->Render(m_CommandList, m_HdrFramebuffer, m_View, m_ColorBuffer, 8.0f, 0.15f);
+            m_BloomPass->Render(m_CommandList, finalHdrFramebuffer, *finalView, finalHdrColor, 8.0f, 0.15f);
         }
 
         if (m_EnableToneMapping && m_ToneMappingPass)
@@ -2033,14 +2189,14 @@ public:
             render::ToneMappingParameters toneMappingParams;
             toneMappingParams.enableColorLUT = false;
             toneMappingParams.exposureBias = -1.0f;
-            m_ToneMappingPass->SimpleRender(m_CommandList, toneMappingParams, m_View, m_ColorBuffer);
+            m_ToneMappingPass->SimpleRender(m_CommandList, toneMappingParams, *finalView, finalHdrColor);
             if (m_Cmaa2)
                 m_Cmaa2->Execute(m_CommandList);
             m_CommonPasses->BlitTexture(m_CommandList, framebuffer, m_Cmaa2 ? m_Cmaa2->GetOutput() : m_LdrColor.Get(), m_BindingCache.get());
         }
         else
         {
-            m_CommonPasses->BlitTexture(m_CommandList, framebuffer, m_ColorBuffer, m_BindingCache.get());
+            m_CommonPasses->BlitTexture(m_CommandList, framebuffer, finalHdrColor, m_BindingCache.get());
         }
 
         m_CommandList->close();

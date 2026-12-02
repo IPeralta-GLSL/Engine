@@ -30,7 +30,7 @@ add_library(threshold_render STATIC EXCLUDE_FROM_ALL ${threshold_render_src})
 target_include_directories(threshold_render PUBLIC include)
 target_link_libraries(threshold_render PUBLIC threshold_core threshold_engine)
 
-add_dependencies(threshold_render threshold_shaders)
+add_dependencies(threshold_render threshold_shaders threshold_fsr3_shaders)
 
 set_target_properties(threshold_render PROPERTIES FOLDER Donut)
 

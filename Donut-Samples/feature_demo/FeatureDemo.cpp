@@ -41,6 +41,7 @@
 #include <donut/render/DepthPass.h>
 #include <donut/render/DrawStrategy.h>
 #include <donut/render/ForwardShadingPass.h>
+#include <donut/render/Fsr3UpscalerPass.h>
 #include <donut/render/GBuffer.h>
 #include <donut/render/GBufferFillPass.h>
 #include <donut/render/LightProbeProcessingPass.h>
@@ -231,7 +232,8 @@ enum class AntiAliasingMode
     DLSS,
     MSAA_2X,
     MSAA_4X,
-    MSAA_8X
+    MSAA_8X,
+    FSR
 };
 
 struct UIData
@@ -246,6 +248,7 @@ struct UIData
     TemporalAntiAliasingParameters      TemporalAntiAliasingParams;
     SkyParameters                       SkyParams;
     enum AntiAliasingMode               AntiAliasingMode = AntiAliasingMode::TEMPORAL;
+    float                               FsrRenderScale = 0.67f;
     enum TemporalAntiAliasingJitter     TemporalAntiAliasingJitter = TemporalAntiAliasingJitter::MSAA;
     bool                                EnableVsync = true;
     bool                                ShaderReoladRequested = false;
@@ -299,6 +302,14 @@ private:
 #if DONUT_WITH_DLSS
     std::unique_ptr<DLSS>               m_DLSS;
 #endif
+    std::unique_ptr<donut::render::Fsr3UpscalerPass> m_Fsr3;
+    nvrhi::TextureHandle                m_FsrHdrOutput;
+    nvrhi::TextureHandle                m_FsrLdrOutput;
+    std::shared_ptr<FramebufferFactory> m_FsrLdrFramebuffer;
+    std::unique_ptr<ToneMappingPass>    m_FsrToneMappingPass;
+    std::shared_ptr<PlanarView>         m_FsrDisplayView;
+    dm::uint2                           m_FsrDisplaySize = dm::uint2(0u, 0u);
+    dm::uint2                           m_FsrRenderSize = dm::uint2(0u, 0u);
     std::unique_ptr<BloomPass>          m_BloomPass;
     std::unique_ptr<ToneMappingPass>    m_ToneMappingPass;
     std::unique_ptr<SsaoPass>           m_SsaoPass;
@@ -360,6 +371,10 @@ public:
 
         m_ShaderFactory = std::make_shared<ShaderFactory>(GetDevice(), m_RootFs, "/shaders");
         m_CommonPasses = std::make_shared<CommonRenderPasses>(GetDevice(), m_ShaderFactory);
+
+        std::filesystem::path fsr3ShaderDir = app::GetDirectoryWithExecutable() / "shaders/fsr3" / app::GetShaderTypeName(GetDevice()->getGraphicsAPI());
+        m_RootFs->mount("/shaders/fsr3", fsr3ShaderDir);
+        m_Fsr3 = std::make_unique<donut::render::Fsr3UpscalerPass>(GetDevice(), *m_ShaderFactory, "fsr3");
 
         m_OpaqueDrawStrategy = std::make_shared<InstancedOpaqueDrawStrategy>();
         m_TransparentDrawStrategy = std::make_shared<TransparentDrawStrategy>();
@@ -685,7 +700,8 @@ public:
             m_TemporalAntiAliasingPass->SetJitter(m_ui.TemporalAntiAliasingJitter);
 
         float2 pixelOffset = (m_ui.AntiAliasingMode == AntiAliasingMode::TEMPORAL ||
-                              m_ui.AntiAliasingMode == AntiAliasingMode::DLSS) && m_TemporalAntiAliasingPass 
+                              m_ui.AntiAliasingMode == AntiAliasingMode::DLSS ||
+                              m_ui.AntiAliasingMode == AntiAliasingMode::FSR) && m_TemporalAntiAliasingPass
             ? m_TemporalAntiAliasingPass->GetCurrentPixelOffset() 
             : float2(0.f);
         
@@ -880,6 +896,13 @@ public:
             uint width = windowWidth;
             uint height = windowHeight;
 
+            if (m_ui.AntiAliasingMode == AntiAliasingMode::FSR)
+            {
+                const float scale = std::clamp(m_ui.FsrRenderScale, 0.25f, 1.f);
+                width = std::max(1u, uint(float(windowWidth) * scale));
+                height = std::max(1u, uint(float(windowHeight) * scale));
+            }
+
             uint sampleCount = 1;
             switch (m_ui.AntiAliasingMode)
             {
@@ -918,6 +941,58 @@ public:
             }
 
             m_ui.ShaderReoladRequested = false;
+        }
+
+        if (m_ui.AntiAliasingMode == AntiAliasingMode::FSR)
+        {
+            const dm::uint2 displaySize = dm::uint2(uint(windowWidth), uint(windowHeight));
+            const dm::uint2 renderSize = m_RenderTargets->GetSize();
+
+            if (!m_FsrHdrOutput || any(m_FsrDisplaySize != displaySize))
+            {
+                m_FsrDisplaySize = displaySize;
+                m_BindingCache.Clear();
+
+                nvrhi::TextureDesc desc;
+                desc.width = displaySize.x;
+                desc.height = displaySize.y;
+                desc.format = nvrhi::Format::RGBA16_FLOAT;
+                desc.isUAV = true;
+                desc.isRenderTarget = true;
+                desc.keepInitialState = true;
+                desc.initialState = nvrhi::ResourceStates::UnorderedAccess;
+                desc.debugName = "FsrHdrOutput";
+                m_FsrHdrOutput = GetDevice()->createTexture(desc);
+
+                desc.format = nvrhi::Format::SRGBA8_UNORM;
+                desc.isUAV = false;
+                desc.initialState = nvrhi::ResourceStates::RenderTarget;
+                desc.debugName = "FsrLdrOutput";
+                m_FsrLdrOutput = GetDevice()->createTexture(desc);
+
+                m_FsrLdrFramebuffer = std::make_shared<FramebufferFactory>(GetDevice());
+                m_FsrLdrFramebuffer->RenderTargets = { m_FsrLdrOutput };
+
+                auto planarView = std::dynamic_pointer_cast<PlanarView>(m_View);
+                m_FsrDisplayView = std::make_shared<PlanarView>(*planarView);
+                m_FsrDisplayView->SetViewport(nvrhi::Viewport(float(displaySize.x), float(displaySize.y)));
+                m_FsrDisplayView->SetPixelOffset(float2(0.f));
+                m_FsrDisplayView->UpdateCache();
+
+                ToneMappingPass::CreateParameters fsrToneParams;
+                m_FsrToneMappingPass = std::make_unique<ToneMappingPass>(GetDevice(), m_ShaderFactory, m_CommonPasses, m_FsrLdrFramebuffer, *m_FsrDisplayView, fsrToneParams);
+            }
+
+            if (any(m_FsrRenderSize != renderSize) || any(m_FsrDisplaySize != displaySize) || !m_Fsr3->IsInitialized())
+            {
+                m_FsrRenderSize = renderSize;
+                donut::render::Fsr3UpscalerPass::InitParameters fsrInit;
+                fsrInit.inputWidth = renderSize.x;
+                fsrInit.inputHeight = renderSize.y;
+                fsrInit.outputWidth = displaySize.x;
+                fsrInit.outputHeight = displaySize.y;
+                m_Fsr3->Init(fsrInit);
+            }
         }
 
         m_CommandList->open();
@@ -1079,8 +1154,28 @@ public:
         }
 
         nvrhi::ITexture* finalHdrColor = m_RenderTargets->HdrColor;
+        const bool fsrActive = (m_ui.AntiAliasingMode == AntiAliasingMode::FSR) && m_Fsr3 && m_Fsr3->IsInitialized() && m_FsrHdrOutput;
 
-        if (m_ui.AntiAliasingMode == AntiAliasingMode::TEMPORAL || m_ui.AntiAliasingMode == AntiAliasingMode::DLSS)
+        if (fsrActive)
+        {
+            if (m_PreviousViewsValid)
+                m_TemporalAntiAliasingPass->RenderMotionVectors(m_CommandList, *m_View, *m_ViewPrevious);
+
+            auto fsrPlanarView = std::dynamic_pointer_cast<donut::engine::PlanarView>(m_View);
+            donut::render::Fsr3UpscalerPass::EvaluateParameters fsrParams;
+            fsrParams.inputColor = m_RenderTargets->HdrColor;
+            fsrParams.inputDepth = m_RenderTargets->Depth;
+            fsrParams.motionVectors = m_RenderTargets->MotionVectors;
+            fsrParams.outputColor = m_FsrHdrOutput;
+            fsrParams.cameraNear = 0.01f;
+            fsrParams.cameraFovY = dm::radians(m_CameraVerticalFov);
+            fsrParams.resetHistory = !m_PreviousViewsValid;
+            m_Fsr3->Evaluate(m_CommandList, fsrParams, *fsrPlanarView);
+
+            finalHdrColor = m_FsrHdrOutput;
+            m_PreviousViewsValid = true;
+        }
+        else if (m_ui.AntiAliasingMode == AntiAliasingMode::TEMPORAL || m_ui.AntiAliasingMode == AntiAliasingMode::DLSS)
         {
             if (m_PreviousViewsValid)
             {
@@ -1151,9 +1246,16 @@ public:
             toneMappingParams.eyeAdaptationSpeedUp = 0.f;
             toneMappingParams.eyeAdaptationSpeedDown = 0.f;
         }
-        m_ToneMappingPass->SimpleRender(m_CommandList, toneMappingParams, *m_View, finalHdrColor);
-        
-        m_CommonPasses->BlitTexture(m_CommandList, framebuffer, m_RenderTargets->LdrColor, &m_BindingCache);
+        if (fsrActive)
+        {
+            m_FsrToneMappingPass->Render(m_CommandList, toneMappingParams, *m_FsrDisplayView, finalHdrColor);
+            m_CommonPasses->BlitTexture(m_CommandList, framebuffer, m_FsrLdrOutput, &m_BindingCache);
+        }
+        else
+        {
+            m_ToneMappingPass->SimpleRender(m_CommandList, toneMappingParams, *m_View, finalHdrColor);
+            m_CommonPasses->BlitTexture(m_CommandList, framebuffer, m_RenderTargets->LdrColor, &m_BindingCache);
+        }
 
         if (m_ui.TestMipMapGen)
         {
@@ -1536,8 +1638,10 @@ protected:
 
         ImGui::Checkbox("VSync", &m_ui.EnableVsync);
         ImGui::Checkbox("Deferred Shading", &m_ui.UseDeferredShading);
-        if (m_ui.AntiAliasingMode >= AntiAliasingMode::MSAA_2X)
+        if (m_ui.AntiAliasingMode >= AntiAliasingMode::MSAA_2X && m_ui.AntiAliasingMode <= AntiAliasingMode::MSAA_8X)
             m_ui.UseDeferredShading = false; // Deferred shading doesn't work with MSAA
+        if (m_ui.AntiAliasingMode == AntiAliasingMode::FSR)
+            m_ui.UseDeferredShading = true; // FSR needs per-object motion vectors from the GBuffer
         ImGui::Checkbox("Stereo", &m_ui.Stereo);
         ImGui::Checkbox("Animations", &m_ui.EnableAnimations);
 
@@ -1575,7 +1679,8 @@ protected:
             "DLSS",
             "MSAA 2x",
             "MSAA 4x",
-            "MSAA 8x"
+            "MSAA 8x",
+            "FSR 3.1"
         };
         int aaMode = static_cast<int>(m_ui.AntiAliasingMode);
         if (ImGui::BeginCombo("AA Mode", aaModes[aaMode]))
@@ -1593,6 +1698,9 @@ protected:
             }
             ImGui::EndCombo();
         }
+
+        if (m_ui.AntiAliasingMode == AntiAliasingMode::FSR)
+            ImGui::SliderFloat("FSR Render Scale", &m_ui.FsrRenderScale, 0.25f, 1.f, "%.2f");
 
         ImGui::Combo("TAA Camera Jitter", (int*)&m_ui.TemporalAntiAliasingJitter, "MSAA\0Halton\0R2\0White Noise\0");
         

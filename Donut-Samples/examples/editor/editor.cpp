@@ -749,6 +749,14 @@ protected:
                     m_Rt.SetToneMappingEnabled(m_ToneMappingEnabled);
                 if (ImGui::MenuItem("CMAA2 (AA)", nullptr, &m_Cmaa2Enabled, m_RtEnabled))
                     m_Rt.SetCmaa2Enabled(m_Cmaa2Enabled);
+                ImGui::Separator();
+                if (ImGui::MenuItem("FSR 3.1 Upscale", nullptr, &m_FsrEnabled, m_RtEnabled))
+                    m_Rt.SetFsrEnabled(m_FsrEnabled);
+                if (m_FsrEnabled && m_RtEnabled)
+                {
+                    if (ImGui::SliderFloat("FSR Render Scale", &m_FsrRenderScale, 0.25f, 1.f, "%.2f"))
+                        m_Rt.SetFsrRenderScale(m_FsrRenderScale);
+                }
                 ImGui::EndMenu();
             }
             ImGui::TextDisabled("|  %s  |  %zu prims", m_Stage.GetName().c_str(), m_Stage.GetPrimCount());
@@ -1607,6 +1615,8 @@ private:
     bool m_ToneMappingEnabled = true;
     bool m_ShadowDenoiseEnabled = true;
     bool m_Cmaa2Enabled = true;
+    bool m_FsrEnabled = false;
+    float m_FsrRenderScale = 0.67f;
     float m_PadAxes[6] = {};
     bool m_PadButtons[16] = {};
     ImVec2 m_ViewportSize = ImVec2(800, 600);
