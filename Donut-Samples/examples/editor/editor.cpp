@@ -447,10 +447,13 @@ public:
             return true;
         if (m_ViewportHovered)
         {
-            if (RtActive())
-                m_Rt.MousePosUpdate(xpos, ypos);
-            else
-                m_Camera.MousePosUpdate(xpos, ypos);
+            if (m_GizmoHover == 0 && m_GizmoActive == 0)
+            {
+                if (RtActive())
+                    m_Rt.MousePosUpdate(xpos, ypos);
+                else
+                    m_Camera.MousePosUpdate(xpos, ypos);
+            }
             return true;
         }
         return imguiConsumed;
@@ -465,10 +468,13 @@ public:
         {
             if (button == 0 && action == 1 && m_GizmoHover == 0 && m_GizmoActive == 0)
                 PickAtMouse();
-            if (RtActive())
-                m_Rt.MouseButtonUpdate(button, action, mods);
-            else
-                m_Camera.MouseButtonUpdate(button, action, mods);
+            if (m_GizmoHover == 0 && m_GizmoActive == 0)
+            {
+                if (RtActive())
+                    m_Rt.MouseButtonUpdate(button, action, mods);
+                else
+                    m_Camera.MouseButtonUpdate(button, action, mods);
+            }
             return true;
         }
         return imguiConsumed;
@@ -1204,7 +1210,9 @@ protected:
             if (prim.HasAttribute<ecs::CameraAttribute>())
                 m_DragStartCamTarget = prim.GetAttribute<ecs::CameraAttribute>().target;
         }
-        if (m_GizmoActive == 0 || !ImGui::IsMouseDown(ImGuiMouseButton_Left))
+        if (m_GizmoActive != 0 && !ImGui::IsMouseDown(ImGuiMouseButton_Left))
+            m_GizmoActive = 0;
+        if (m_GizmoActive == 0)
         {
             drawList->PopClipRect();
             return;
