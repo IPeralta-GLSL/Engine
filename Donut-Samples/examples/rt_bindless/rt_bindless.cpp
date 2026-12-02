@@ -1083,6 +1083,8 @@ public:
         m_Camera.LookAt(pos, target);
     }
 
+    void SetCameraRotateMouseButton(int glfwButton) { m_Camera.SetRotateMouseButton(glfwButton); }
+
     dm::float3 GetCameraPosition() const { return m_Camera.GetPosition(); }
     dm::float3 GetCameraTarget() const { return m_Camera.GetPosition() + m_Camera.GetDir(); }
     const dm::affine3& GetCameraWorldToView() const { return m_Camera.GetWorldToViewMatrix(); }

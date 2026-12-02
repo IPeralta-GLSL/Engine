@@ -274,11 +274,14 @@ public:
         {
             m_Rt.m_UpdateWindowTitle = false;
             m_Rt.SetCmaa2Enabled(true);
+            m_Rt.SetCameraRotateMouseButton(GLFW_MOUSE_BUTTON_RIGHT);
             m_Rt.FrameCamera();
             Log("RT viewport renderer ready (same render as engine)");
         }
         else
             Log("RT renderer unavailable - using proxy fallback");
+
+        m_Camera.SetRotateMouseButton(GLFW_MOUSE_BUTTON_RIGHT);
 
         for (ecs::Prim prim : m_Stage.GetPrims())
         {

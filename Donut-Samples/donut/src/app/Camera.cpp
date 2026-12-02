@@ -182,7 +182,7 @@ void FirstPersonCamera::Animate(float deltaT)
     // Track mouse delta.
     // Use m_IsDragging to avoid random camera rotations when clicking inside an inactive window.
     float2 mouseMove = 0.f;
-    if (m_MouseButtonState[MouseButtons::Left])
+    if (m_MouseButtonState[m_RotateButton])
     {
         if (m_IsDragging)
             mouseMove = m_MousePos - m_MousePosPrev;
@@ -200,7 +200,7 @@ void FirstPersonCamera::Animate(float deltaT)
 
     // handle mouse rotation first
     // this will affect the movement vectors in the world matrix, which we use below
-    if (m_MouseButtonState[MouseButtons::Left] && (mouseMove.x != 0 || mouseMove.y != 0))
+    if (m_MouseButtonState[m_RotateButton] && (mouseMove.x != 0 || mouseMove.y != 0))
     {
         float yaw = m_RotateSpeed * mouseMove.x;
         float pitch = m_RotateSpeed * mouseMove.y;
@@ -261,7 +261,7 @@ void FirstPersonCamera::AnimateSmooth(float deltaT)
 
     // Track mouse delta.
     // Use m_IsDragging to avoid random camera rotations when clicking inside an inactive window.
-    if (m_MouseButtonState[MouseButtons::Left])
+    if (m_MouseButtonState[m_RotateButton])
     {
         if (m_IsDragging)
         {

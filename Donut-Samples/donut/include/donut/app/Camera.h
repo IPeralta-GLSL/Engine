@@ -94,6 +94,13 @@ namespace donut::app
         void LookTo(dm::float3 cameraPos, dm::float3 cameraDir, dm::float3 cameraUp = dm::float3{ 0.f, 1.f, 0.f });
         void GamepadUpdate(float leftX, float leftY, float rightX, float rightY, float upDown, float speedMul, float deltaT);
 
+        void SetRotateMouseButton(int glfwButton)
+        {
+            auto it = m_MouseButtonMap.find(glfwButton);
+            if (it != m_MouseButtonMap.end())
+                m_RotateButton = it->second;
+        }
+
     private:
         std::pair<bool, dm::affine3> AnimateRoll(dm::affine3 initialRotation);
         std::pair<bool, dm::float3> AnimateTranslation(float deltaT);
@@ -105,6 +112,7 @@ namespace donut::app
         dm::float3 m_CameraMovePrev = 0.f;
         dm::float3 m_CameraMoveDamp = 0.f;
         bool m_IsDragging = false;
+        int m_RotateButton = MouseButtons::Left;
 
         typedef enum
         {
