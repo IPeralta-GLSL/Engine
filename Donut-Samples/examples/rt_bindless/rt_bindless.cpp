@@ -34,6 +34,7 @@
 #include <donut/render/ToneMappingPasses.h>
 #include <donut/render/Fsr3UpscalerPass.h>
 #include "PhysicsWorld.h"
+#include "CrashLog.h"
 #include <donut/render/SkyPass.h>
 #include <donut/render/SsaoPass.h>
 #include <donut/render/ForwardShadingPass.h>
@@ -962,16 +963,22 @@ public:
 
     bool LoadStageFile(const std::filesystem::path& stagePath)
     {
+        crashlog::Crumb("LoadStageFile: " + stagePath.generic_string());
         if (!m_EcsStage)
             m_EcsStage = std::make_unique<ecs::Stage>();
         if (!m_EcsStage->Load(stagePath))
             return false;
+        crashlog::Crumb("LoadStageFile: stage loaded, detaching " + std::to_string(m_AddedNodes.size()) + " nodes");
 
         for (auto& [name, node] : m_AddedNodes)
         {
             if (node)
+            {
+                crashlog::Crumb("Detach node: " + name);
                 m_Scene->GetSceneGraph()->Detach(node);
+            }
         }
+        crashlog::Crumb("LoadStageFile: detach done");
         m_AddedNodes.clear();
         m_AddedLights.clear();
         m_PrimitiveTypes.clear();
@@ -1003,6 +1010,7 @@ public:
 
     std::string AddPrimitive(int type, const dm::float3& position, const std::string& texturePath = "")
     {
+        crashlog::Crumb("AddPrimitive type=" + std::to_string(type));
         if (!m_Scene)
             return {};
 

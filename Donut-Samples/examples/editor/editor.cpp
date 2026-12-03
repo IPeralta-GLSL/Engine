@@ -250,6 +250,8 @@ public:
         m_Camera.LookAt(dm::float3(0.f, 3.f, 8.f), dm::float3(0.f, 1.f, 0.f));
         m_Camera.SetMoveSpeed(6.f);
 
+        crashlog::Install();
+        crashlog::Crumb("editor Init");
         m_RootDir = app::GetDirectoryWithExecutable().parent_path();
         m_StageFile = m_RootDir / "stages/intel_sponza.stage";
         m_BrowseDir = m_RootDir / "stages";
@@ -345,6 +347,7 @@ public:
 
     void LoadStage(const std::filesystem::path& path)
     {
+        crashlog::Crumb("editor LoadStage: " + path.generic_string());
         if (m_Stage.Load(path))
         {
             m_StageFile = path;
@@ -899,6 +902,7 @@ protected:
     {
         if (!m_RtReady)
             return;
+        crashlog::Crumb("RestoreAddedObjects: " + std::to_string(m_Stage.GetPrimCount()) + " prims");
         for (ecs::Prim prim : m_Stage.GetPrims())
         {
             if (!prim.HasAttribute<ecs::TransformAttribute>())
