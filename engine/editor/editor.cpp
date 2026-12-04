@@ -17,7 +17,7 @@
 
 #define main rt_bindless_entry_main
 #define WinMain rt_bindless_entry_winmain
-#include "../rt_bindless/rt_bindless.cpp"
+#include "../../Donut-Samples/examples/rt_bindless/rt_bindless.cpp"
 #undef main
 #undef WinMain
 

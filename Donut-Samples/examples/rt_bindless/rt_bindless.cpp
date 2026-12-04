@@ -1013,9 +1013,13 @@ public:
             }
         }
 
-        if (!modelPath.empty() && std::filesystem::exists(modelPath) && modelPath != m_CurrentModelPath)
+        if (!modelPath.empty() && std::filesystem::exists(modelPath) && modelPath.lexically_normal() != m_CurrentModelPath.lexically_normal())
         {
             crashlog::Crumb("LoadStageFile: reloading model " + modelPath.generic_string());
+            m_Scene.reset();
+            m_TextureCache->Reset();
+            GetDevice()->waitForIdle();
+            GetDevice()->runGarbageCollection();
             auto nativeFS = std::make_shared<vfs::NativeFileSystem>();
             SetAsynchronousLoadingEnabled(false);
             BeginLoadingScene(nativeFS, modelPath);

@@ -1,5 +1,5 @@
-include(../../donut/compileshaders.cmake)
-include(../rt_bindless/nrd/nrd.cmake)
+include(../../Donut-Samples/donut/compileshaders.cmake)
+include(../../Donut-Samples/examples/rt_bindless/nrd/nrd.cmake)
 file(GLOB shaders "*.slang")
 file(GLOB sources "*.cpp" "*.h")
 
@@ -36,7 +36,7 @@ if (MSVC)
     target_compile_options(${project} PRIVATE /Zi)
     target_link_options(${project} PRIVATE /DEBUG)
 endif()
-target_include_directories(${project} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../rt_bindless ${iconfontcppheaders_SOURCE_DIR})
+target_include_directories(${project} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../Donut-Samples/examples/rt_bindless ${iconfontcppheaders_SOURCE_DIR})
 add_dependencies(${project} ${project}_shaders rt_bindless_shaders)
 set_target_properties(${project} PROPERTIES FOLDER ${folder})
 
