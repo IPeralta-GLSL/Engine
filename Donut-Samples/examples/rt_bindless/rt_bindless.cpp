@@ -988,6 +988,38 @@ public:
         m_PhysicsBodies.clear();
 #endif
 
+        const std::filesystem::path rootDir = app::GetDirectoryWithExecutable().parent_path();
+        std::filesystem::path modelPath;
+        bool modelReloaded = false;
+        for (ecs::Prim prim : m_EcsStage->GetPrims())
+        {
+            if (prim.HasAttribute<ecs::ModelAttribute>())
+            {
+                modelPath = rootDir / prim.GetAttribute<ecs::ModelAttribute>().path;
+                break;
+            }
+        }
+
+        if (!modelPath.empty() && std::filesystem::exists(modelPath) && modelPath != m_CurrentModelPath)
+        {
+            crashlog::Crumb("LoadStageFile: reloading model " + modelPath.generic_string());
+            auto nativeFS = std::make_shared<vfs::NativeFileSystem>();
+            SetAsynchronousLoadingEnabled(false);
+            BeginLoadingScene(nativeFS, modelPath);
+            m_CurrentModelPath = modelPath;
+            m_Scene->GetSceneGraph()->AttachLeafNode(m_Scene->GetSceneGraph()->GetRootNode(), m_SunLight);
+            m_Scene->FinishedLoading(GetFrameIndex());
+            m_CommandList->open();
+            CreateAccelStructs(m_CommandList);
+            m_CommandList->close();
+            GetDevice()->executeCommandList(m_CommandList);
+            m_ColorBuffer = nullptr;
+            m_BindingCache->Clear();
+            m_HasPrevViewProj = false;
+            modelReloaded = true;
+            crashlog::Crumb("LoadStageFile: model reloaded, instances=" + std::to_string(m_Scene->GetSceneGraph()->GetMeshInstances().size()));
+        }
+
         for (ecs::Prim prim : m_EcsStage->GetPrims())
         {
             if (prim.HasAttribute<ecs::CameraAttribute>())
@@ -1004,6 +1036,9 @@ public:
                 m_SunLight->angularSize = light.angularSize;
             }
         }
+
+        if (modelReloaded)
+            FrameCamera();
 
         return true;
     }

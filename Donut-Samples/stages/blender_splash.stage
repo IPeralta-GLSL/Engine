@@ -1,0 +1,47 @@
+{
+	"name": "BlenderSplashStage",
+	"prims": [
+		{
+			"attributes": {
+				"Camera": {
+					"fovDegrees": 45.0,
+					"position": [ 0.0, 2.0, 10.0 ],
+					"target": [ 0.0, 1.0, 0.0 ],
+					"up": [ 0.0, 1.0, 0.0 ],
+					"zFar": 1000.0,
+					"zNear": 0.1
+				},
+				"Name": { "value": "Camera" }
+			}
+		},
+		{
+			"attributes": {
+				"DirectionalLight": {
+					"angularSize": 0.53,
+					"color": [ 1.0, 1.0, 1.0 ],
+					"direction": [ 0.1, -1.0, -0.15 ],
+					"irradiance": 4.0
+				},
+				"Name": { "value": "SunLight" }
+			}
+		},
+		{
+			"attributes": {
+				"Name": { "value": "Sky" },
+				"Sky": {
+					"brightness": 0.12,
+					"glowIntensity": 0.1,
+					"glowSharpness": 4.0,
+					"glowSize": 5.0,
+					"groundColor": [ 0.62, 0.59, 0.55 ],
+					"horizonColor": [ 0.5, 0.7, 0.92 ],
+					"horizonSize": 30.0,
+					"skyColor": [ 0.17, 0.37, 0.65 ]
+				}
+			}
+		},
+		{
+			"archtype": "../archtypes/blender_splash.archtype"
+		}
+	]
+}

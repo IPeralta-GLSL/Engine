@@ -1,0 +1,16 @@
+{
+	"name": "BlenderSplash",
+	"attributes": {
+		"Name": {
+			"value": "BlenderSplash"
+		},
+		"Model": {
+			"path": "media/BlenderSplash/splash.glb"
+		},
+		"Transform": {
+			"translation": [ 0.0, 0.0, 0.0 ],
+			"rotation": [ 0.0, 0.0, 0.0, 1.0 ],
+			"scaling": [ 1.0, 1.0, 1.0 ]
+		}
+	}
+}
