@@ -101,4 +101,30 @@ namespace crashlog
     }
 }
 
+#else
+
+#include <string>
+#include <vector>
+
+namespace crashlog
+{
+    inline std::vector<std::string>& Breadcrumbs()
+    {
+        static std::vector<std::string> b;
+        return b;
+    }
+
+    inline void Crumb(const std::string& s)
+    {
+        auto& b = Breadcrumbs();
+        b.push_back(s);
+        if (b.size() > 96)
+            b.erase(b.begin());
+    }
+
+    inline void Install()
+    {
+    }
+}
+
 #endif

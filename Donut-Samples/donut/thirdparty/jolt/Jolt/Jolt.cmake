@@ -722,6 +722,13 @@ endif()
 # Vulkan support
 if (JPH_USE_VK)
 	find_package(Vulkan)
+	if (NOT EXISTS "${Vulkan_dxc_EXECUTABLE}")
+		if (SHADERMAKE_DXC_PATH AND EXISTS "${SHADERMAKE_DXC_PATH}")
+			set(Vulkan_dxc_EXECUTABLE "${SHADERMAKE_DXC_PATH}")
+		else()
+			set(Vulkan_dxc_EXECUTABLE "${CMAKE_BINARY_DIR}/_deps/dxc-src/bin/dxc")
+		endif()
+	endif()
 	if (Vulkan_FOUND AND (NOT Vulkan_GLSLC_EXECUTABLE OR NOT EXISTS "${Vulkan_GLSLC_EXECUTABLE}"))
 		# E.g. when cross compiling, the Vulkan headers/library may be found while the shader compilers are not.
 		# The path may also be stale in the CMake cache (e.g. when the Vulkan SDK was uninstalled), so remove it from the cache to search again on the next configure.
