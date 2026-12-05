@@ -40,6 +40,17 @@ float Lambert(float3 normal, float3 lightIncident)
     return max(0, -dot(normal, lightIncident)) / M_PI;
 }
 
+float3 ChanDiffuse(float NdotL, float NdotV, float NdotH, float LdotH, float roughness, float3 albedo)
+{
+    float g = 1.0 - roughness;
+    float f0 = LdotH + pow(saturate(1.0 - LdotH), 5.0);
+    float f1 = (1.0 - 0.75 * pow(saturate(1.0 - NdotL), 5.0)) * (1.0 - 0.75 * pow(saturate(1.0 - NdotV), 5.0));
+    float t = clamp(2.2 * g - 0.5, 0.0, 1.0);
+    float fd = f0 + (f1 - f0) * t;
+    float fb = (34.5 * g * g - 59.0 * g + 24.5) * LdotH * exp2(-max(73.2 * g - 21.2, 8.9) * sqrt(NdotH));
+    return albedo / M_PI * (fd + fb);
+}
+
 // Constructs an orthonormal basis based on the provided normal.
 // https://graphics.pixar.com/library/OrthonormalB/paper.pdf
 void ConstructONB(float3 normal, out float3 tangent, out float3 bitangent)

@@ -143,8 +143,19 @@ void ShadeSurface(LightConstants light, MaterialSample materialSample, float3 su
         return;
     }
     
-    o_diffuseRadiance = Lambert(materialSample.shadingNormal, incidentVector)
-        * materialSample.diffuseAlbedo
+    float3 cN = materialSample.shadingNormal;
+    float3 cL = -incidentVector;
+    float3 cV = -viewIncident;
+    float3 cH = normalize(cL + cV);
+    float cNdotL = saturate(dot(cN, cL));
+    float cNdotV = saturate(dot(cN, cV));
+    float cNdotH = saturate(dot(cN, cH));
+    float cLdotH = saturate(dot(cL, cH));
+    float3 cF = Schlick_Fresnel(materialSample.specularF0, cLdotH);
+
+    o_diffuseRadiance = ChanDiffuse(cNdotL, cNdotV, cNdotH, cLdotH, materialSample.roughness, materialSample.diffuseAlbedo)
+        * cNdotL
+        * (1.0 - cF)
         * irradiance;
 
     o_specularRadiance = GGX_AnalyticalLights_times_NdotL(incidentVector, viewIncident, materialSample.shadingNormal,
