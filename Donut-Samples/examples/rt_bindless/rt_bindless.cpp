@@ -1690,6 +1690,16 @@ public:
         std::unique_ptr<engine::Scene> scene = std::make_unique<engine::Scene>(GetDevice(),
             *m_ShaderFactory, fs, m_TextureCache, m_DescriptorTable, nullptr);
 
+        if (sceneFileName.empty())
+        {
+            scene->CreateSceneGraph();
+            auto root = std::make_shared<engine::SceneGraphNode>();
+            root->SetName("SceneRoot");
+            scene->GetSceneGraph()->SetRootNode(root);
+            m_Scene = std::move(scene);
+            return true;
+        }
+
         if (scene->Load(sceneFileName))
         {
             m_Scene = std::move(scene);

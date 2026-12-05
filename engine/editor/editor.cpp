@@ -253,25 +253,11 @@ public:
         crashlog::Install();
         crashlog::Crumb("editor Init");
         m_RootDir = app::GetDirectoryWithExecutable().parent_path();
-        m_StageFile = m_RootDir / "stages/intel_sponza.stage";
+        m_StageFile = std::filesystem::path();
         m_BrowseDir = m_RootDir / "stages";
-        LoadStage(m_StageFile);
         RefreshContent();
 
-        std::filesystem::path modelFile = m_RootDir / "media/intel-sponza-curtains.scene.json";
-        if (!std::filesystem::exists(modelFile))
-        {
-            modelFile = m_RootDir / "media/IntelSponza/NewSponza_Main_glTF_003.gltf";
-            for (ecs::Prim prim : m_Stage.GetPrims())
-            {
-                if (prim.HasAttribute<ecs::ModelAttribute>())
-                {
-                    modelFile = m_RootDir / prim.GetAttribute<ecs::ModelAttribute>().path;
-                    break;
-                }
-            }
-        }
-        m_RtReady = m_Rt.Init(false, modelFile, m_StageFile, false);
+        m_RtReady = m_Rt.Init(false, std::filesystem::path(), m_StageFile, false);
         if (m_RtReady)
         {
             m_Rt.m_UpdateWindowTitle = false;

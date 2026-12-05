@@ -614,24 +614,24 @@ void Scene::RefreshBuffers(nvrhi::ICommandList* commandList, uint32_t frameIndex
     const size_t allocationGranularity = 1024;
     bool arraysAllocated = false;
 
-    if (m_EnableBindlessResources && m_SceneGraph->GetGeometryCount() > m_Resources->geometryData.size())
+    if (m_EnableBindlessResources && (!m_GeometryBuffer || m_SceneGraph->GetGeometryCount() > m_Resources->geometryData.size()))
     {
-        m_Resources->geometryData.resize(nvrhi::align<size_t>(m_SceneGraph->GetGeometryCount(), allocationGranularity));
+        m_Resources->geometryData.resize(std::max(nvrhi::align<size_t>(m_SceneGraph->GetGeometryCount(), allocationGranularity), allocationGranularity));
         m_GeometryBuffer = CreateGeometryBuffer();
         arraysAllocated = true;
     }
 
-    if (m_SceneGraph->GetMaterials().size() > m_Resources->materialData.size())
+    if (!m_MaterialBuffer || m_SceneGraph->GetMaterials().size() > m_Resources->materialData.size())
     {
-        m_Resources->materialData.resize(nvrhi::align<size_t>(m_SceneGraph->GetMaterials().size(), allocationGranularity));
+        m_Resources->materialData.resize(std::max(nvrhi::align<size_t>(m_SceneGraph->GetMaterials().size(), allocationGranularity), allocationGranularity));
         if (m_EnableBindlessResources)
             m_MaterialBuffer = CreateMaterialBuffer();
         arraysAllocated = true;
     }
 
-    if (m_SceneGraph->GetMeshInstances().size() > m_Resources->instanceData.size())
+    if (!m_InstanceBuffer || m_SceneGraph->GetMeshInstances().size() > m_Resources->instanceData.size())
     {
-        m_Resources->instanceData.resize(nvrhi::align<size_t>(m_SceneGraph->GetMeshInstances().size(), allocationGranularity));
+        m_Resources->instanceData.resize(std::max(nvrhi::align<size_t>(m_SceneGraph->GetMeshInstances().size(), allocationGranularity), allocationGranularity));
         m_InstanceBuffer = CreateInstanceBuffer();
         arraysAllocated = true;
     }
