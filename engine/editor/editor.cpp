@@ -12,6 +12,9 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <GLFW/glfw3.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #include "IconsFontAwesome6.h"
 
@@ -352,7 +355,8 @@ public:
             m_DragEntity = entt::null;
             if (m_RtReady)
             {
-                m_PendingStageLoad = path;
+                m_Rt.LoadStageFile(path);
+                RestoreAddedObjects();
             }
             Log("Loaded stage: " + path.generic_string());
             RefreshContent();
@@ -361,6 +365,16 @@ public:
         {
             Log("Failed to load stage: " + path.generic_string());
         }
+    }
+
+    void RestartWithStage(const std::filesystem::path& path)
+    {
+#ifndef _WIN32
+        const std::string exe = (app::GetDirectoryWithExecutable() / "editor").generic_string();
+        setenv("RT_START_STAGE", path.generic_string().c_str(), 1);
+        execl(exe.c_str(), exe.c_str(), nullptr);
+#endif
+        LoadStage(path);
     }
 
     void SaveStage(const std::filesystem::path& path)
@@ -599,17 +613,6 @@ public:
 
     void Render(nvrhi::IFramebuffer* framebuffer) override
     {
-        if (!m_PendingStageLoad.empty())
-        {
-            const std::filesystem::path pending = m_PendingStageLoad;
-            m_PendingStageLoad.clear();
-            if (m_RtReady)
-            {
-                m_Rt.LoadStageFile(pending);
-                RestoreAddedObjects();
-            }
-        }
-
         if (m_Playing && RtActive())
         {
             m_Rt.StepPhysics(1.f / 60.f);
@@ -948,7 +951,7 @@ protected:
                 if (ImGui::MenuItem(ICON_FA_FLOPPY_DISK " Save As..."))
                     m_ShowSaveDialog = true;
                 if (ImGui::MenuItem(ICON_FA_ROTATE " Reload"))
-                    LoadStage(m_StageFile);
+                    RestartWithStage(m_StageFile);
                 ImGui::Separator();
                 if (ImGui::MenuItem(ICON_FA_PLAY " Play"))
                     Play();
@@ -1120,7 +1123,7 @@ protected:
             ImGui::EndChild();
             if (ImGui::Button("Load", ImVec2(120, 0)) && !m_BrowseSelection.empty())
             {
-                LoadStage(m_BrowseSelection);
+                RestartWithStage(m_BrowseSelection);
                 ImGui::CloseCurrentPopup();
             }
             ImGui::SameLine();
@@ -1907,7 +1910,6 @@ private:
     bool m_RtEnabled = true;
     ecs::Stage m_Stage;
     std::filesystem::path m_StageFile;
-    std::filesystem::path m_PendingStageLoad;
     std::filesystem::path m_RootDir;
     std::filesystem::path m_BrowseDir;
     std::filesystem::path m_BrowseSelection;
