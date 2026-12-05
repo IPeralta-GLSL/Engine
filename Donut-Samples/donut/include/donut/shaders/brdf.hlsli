@@ -108,43 +108,70 @@ float3 GGX_times_NdotL(float3 V, float3 L, float3 N, float roughness, float3 F0)
     return 0;
 }
 
+float GetNoHSquared_Decima(float radiusTan, float NoL, float NoV, float VoL)
+{
+    float radiusCos = rsqrt(1.0 + radiusTan * radiusTan);
+
+    float RoL = 2.0 * NoL * NoV - VoL;
+    if (RoL >= radiusCos)
+        return 1.0;
+
+    float rOverLengthT = radiusCos * radiusTan * rsqrt(1.0 - RoL * RoL);
+    float NoTr = rOverLengthT * (NoV - RoL * NoL);
+    float VoTr = rOverLengthT * (2.0 * NoV * NoV - 1.0 - RoL * VoL);
+
+    float triple = sqrt(saturate(1.0 - NoL * NoL - NoV * NoV - VoL * VoL + 2.0 * NoL * NoV * VoL));
+
+    float NoBr = rOverLengthT * triple;
+    float VoBr = rOverLengthT * (2.0 * triple * NoV);
+    float NoLVTr = NoL * radiusCos + NoV + NoTr;
+    float VoLVTr = VoL * radiusCos + 1.0 + VoTr;
+    float p = NoBr * VoLVTr;
+    float q = NoLVTr * VoLVTr;
+    float s = VoBr * NoLVTr;
+    float xNum = q * (-0.5 * p + 0.25 * VoBr * NoLVTr);
+    float xDenom = p * p + s * ((s - 2.0 * p) + NoLVTr * ((NoL * radiusCos + NoV) * VoLVTr * VoLVTr + q * (-0.5 * (VoLVTr + VoL * radiusCos) - 0.5)));
+    float twoX1 = 2.0 * xNum / (xDenom * xDenom + xNum * xNum);
+    float sinTheta = twoX1 * xDenom;
+    float cosTheta = 1.0 - twoX1 * xNum;
+    NoTr = cosTheta * NoTr + sinTheta * NoBr;
+    VoTr = cosTheta * VoTr + sinTheta * VoBr;
+
+    float newNoL = NoL * radiusCos + NoTr;
+    float newVoL = VoL * radiusCos + VoTr;
+    float NoH = NoV + newNoL;
+    float HoH = 2.0 * newVoL + 2.0;
+    return max(0.0, NoH * NoH / HoH);
+}
+
 float3 GGX_AnalyticalLights_times_NdotL(float3 lightIncident, float3 viewIncident, float3 normal, float roughness, float3 specularF0, float halfAngularSize)
 {
     float3 N = normal;
     float3 V = -viewIncident;
     float3 L = -lightIncident;
-    float3 R = reflect(viewIncident, N);
 
-    // Correction of light vector L for spherical / directional area lights.
-    // Inspired by "Real Shading in Unreal Engine 4" by B. Karis, 
-    // re-formulated to work in spherical coordinates instead of world space.
-    float AngleLR = acos(clamp(dot(R, L), -1, 1));
-
-    float3 CorrectedL = (AngleLR > 0) ? slerp(L, R, AngleLR, saturate(halfAngularSize / AngleLR)) : L;
-    float3 H = normalize(CorrectedL + V);
-
-    float NdotH = saturate(dot(N, H));
-    float NdotL = saturate(dot(N, CorrectedL));
-    float NdotV = saturate(dot(N, V));
+    float NoL = saturate(dot(N, L));
+    float NoV = saturate(dot(N, V));
+    float VoL = dot(V, L);
+    float3 H = normalize(L + V);
     float VdotH = saturate(dot(V, H));
 
     float Alpha = max(0.01, square(roughness));
+    float radiusTan = tan(halfAngularSize);
 
-    // Normalization for the widening of D, see the paper referenced above.
-    float CorrectedAlpha = saturate(Alpha + 0.5 * tan(halfAngularSize));
+    float NoH2 = GetNoHSquared_Decima(radiusTan, NoL, NoV, VoL);
+
+    float CorrectedAlpha = saturate(Alpha + 0.5 * radiusTan);
     float SphereNormalization = square(Alpha / CorrectedAlpha);
 
-    // GGX / Trowbridge-Reitz NDF with normalization for sphere lights
-    float D = square(Alpha) / (M_PI * square(square(NdotH) * (square(Alpha) - 1) + 1)) * SphereNormalization;
+    float D = square(Alpha) / (M_PI * square(NoH2 * (square(Alpha) - 1) + 1)) * SphereNormalization;
 
-    // Schlick model for geometric attenuation
-    // The (NdotL * NdotV) term in the numerator is cancelled out by the same term in the denominator of the final result.
     float k = square(roughness + 1) / 8.0;
-    float G = 1 / ((NdotL * (1 - k) + k) * (NdotV * (1 - k) + k));
+    float G = 1 / ((NoL * (1 - k) + k) * (NoV * (1 - k) + k));
 
     float3 F = Schlick_Fresnel(specularF0, VdotH);
 
-    return F * (D * G * NdotL/ 4);
+    return F * (D * G * NoL / 4);
 }
 
 // Converts area measure PDF to solid angle measure PDF

@@ -40,7 +40,7 @@ Engine/render shaders live in `shaders/` and are built by the `threshold_shaders
 
 ## Editor
 
-`Donut-Samples/examples/editor` builds the **Threshold Engine Editor**: a Dear ImGui docking workspace (Stage, Attribute, Content, Console) whose viewport is the engine's own ray-traced renderer (bindless RT + denoised shadows + SSAO + bloom + tone mapping) rendered full-window with the UI overlaid. Supports mouse/keyboard and gamepad navigation, stage open/save, archtype instancing and live attribute editing.
+`engine/editor` builds the **Threshold Engine Editor**: a Dear ImGui docking workspace (Stage, Attribute, Content, Console) whose viewport is the engine's own ray-traced renderer (bindless RT + denoised shadows + SSAO + bloom + tone mapping) rendered full-window with the UI overlaid. Supports mouse/keyboard and gamepad navigation, stage open/save, archtype instancing and live attribute editing.
 
 ## Examples
 
@@ -70,6 +70,11 @@ glTF 2.0 import (no morph targets, no KTX2; DDS supported), plus JSON-based [sce
 ### Render passes
 
 Forward shading, G-buffer fill, deferred shading, temporal AA, adaptive tone mapping, SSAO, procedural sky, bloom. See [include/donut/render](include/donut/render).
+
+### Shading model
+
+* **Chan multiscattering diffuse BRDF** — the hand-fitted diffuse model from Danny Chan, *Material Advances in Call of Duty: WWII* (SIGGRAPH 2017): a rough foundation plus a Disney-style smooth term interpolated by gloss, plus a grazing retroreflective bump, energy-conserved against the specular Fresnel. Replaces plain Lambert for direct lighting across the RT, forward and deferred paths.
+* **GGX spherical area lights with N·H maximization** — the Decima engine technique (SIGGRAPH 2017): the representative point on the light perimeter is refined with one Newton iteration to maximize N·H, improving Karis-style light bending at grazing angles.
 
 ### Ray tracing
 
