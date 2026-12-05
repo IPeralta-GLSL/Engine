@@ -272,6 +272,9 @@ public:
         else
             Log("RT renderer unavailable - using proxy fallback");
 
+        if (const char* startStage = getenv("RT_START_STAGE"))
+            LoadStage(m_RootDir / startStage);
+
         m_Camera.SetRotateMouseButton(GLFW_MOUSE_BUTTON_RIGHT);
 
 #ifdef DONUT_WITH_JOLT
@@ -349,8 +352,7 @@ public:
             m_DragEntity = entt::null;
             if (m_RtReady)
             {
-                m_Rt.LoadStageFile(path);
-                RestoreAddedObjects();
+                m_PendingStageLoad = path;
             }
             Log("Loaded stage: " + path.generic_string());
             RefreshContent();
@@ -597,6 +599,17 @@ public:
 
     void Render(nvrhi::IFramebuffer* framebuffer) override
     {
+        if (!m_PendingStageLoad.empty())
+        {
+            const std::filesystem::path pending = m_PendingStageLoad;
+            m_PendingStageLoad.clear();
+            if (m_RtReady)
+            {
+                m_Rt.LoadStageFile(pending);
+                RestoreAddedObjects();
+            }
+        }
+
         if (m_Playing && RtActive())
         {
             m_Rt.StepPhysics(1.f / 60.f);
@@ -1894,6 +1907,7 @@ private:
     bool m_RtEnabled = true;
     ecs::Stage m_Stage;
     std::filesystem::path m_StageFile;
+    std::filesystem::path m_PendingStageLoad;
     std::filesystem::path m_RootDir;
     std::filesystem::path m_BrowseDir;
     std::filesystem::path m_BrowseSelection;
