@@ -701,6 +701,7 @@ private:
     nvrhi::BufferHandle m_FrameCB;
     render::SkyParameters m_SkyParams;
     std::unordered_set<std::string> m_HiddenModels;
+    float m_FovRad = dm::PI_f * 0.25f;
     bool m_SunEnabled = true;
     bool m_SkyEnabled = true;
 
@@ -907,6 +908,63 @@ public:
         const dm::dquat r(rotation.w, rotation.x, rotation.y, rotation.z);
         const dm::double3 s(scaling);
         it->second->SetTransform(&t, &r, &s);
+    }
+
+    void SetFovDegrees(float deg) { m_FovRad = deg * dm::PI_f / 180.f; }
+    float GetFovRadians() const { return m_FovRad; }
+
+    void SetModelTransform(const std::string& name, const dm::float3& translation, const dm::float4& rotation, const dm::float3& scaling)
+    {
+        if (m_EcsStage)
+        {
+            for (ecs::Prim prim : m_EcsStage->GetPrims())
+            {
+                if (prim.HasAttribute<ecs::NameAttribute>() && prim.GetAttribute<ecs::NameAttribute>().value == name &&
+                    prim.HasAttribute<ecs::TransformAttribute>())
+                {
+                    auto& t = prim.GetAttribute<ecs::TransformAttribute>();
+                    t.translation = translation;
+                    t.rotation = rotation;
+                    t.scaling = scaling;
+                    break;
+                }
+            }
+        }
+        const dm::double3 t(translation);
+        const dm::dquat r(rotation.w, rotation.x, rotation.y, rotation.z);
+        const dm::double3 s(scaling);
+        m_Scene->GetSceneGraph()->GetRootNode()->SetTransform(&t, &r, &s);
+        m_CommandList->open();
+        m_Scene->Refresh(m_CommandList, GetFrameIndex());
+        BuildTLAS(m_CommandList, GetFrameIndex());
+        m_CommandList->close();
+        GetDevice()->executeCommandList(m_CommandList);
+    }
+
+    void SetObjectVisible(const std::string& name, bool visible)
+    {
+        auto it = m_AddedNodes.find(name);
+        if (it != m_AddedNodes.end() && it->second)
+        {
+            if (visible)
+                m_Scene->GetSceneGraph()->Attach(m_Scene->GetSceneGraph()->GetRootNode(), it->second);
+            else
+                m_Scene->GetSceneGraph()->Detach(it->second);
+            return;
+        }
+        SetModelVisible(name, visible);
+    }
+
+    void RemoveObject(const std::string& name)
+    {
+        RemovePhysicsBody(name);
+        auto it = m_AddedNodes.find(name);
+        if (it != m_AddedNodes.end())
+        {
+            if (it->second)
+                m_Scene->GetSceneGraph()->Detach(it->second);
+            m_AddedNodes.erase(it);
+        }
     }
 
     void SetPhysicsEnabled(bool enabled) { m_PhysicsEnabled = enabled; }
@@ -2385,7 +2443,7 @@ public:
 
         nvrhi::Viewport windowViewport(static_cast<float>(renderWidth), static_cast<float>(renderHeight));
         m_View.SetViewport(windowViewport);
-        m_View.SetMatrices(m_Camera.GetWorldToViewMatrix(), perspProjD3DStyleReverse(dm::PI_f * 0.25f, windowViewport.width() / windowViewport.height(), 0.1f));
+        m_View.SetMatrices(m_Camera.GetWorldToViewMatrix(), perspProjD3DStyleReverse(m_FovRad, windowViewport.width() / windowViewport.height(), 0.1f));
         m_FsrPrevJitter = m_FsrJitter;
         m_FsrJitter = dm::float2(0.f);
         m_View.SetPixelOffset(dm::float2(0.f));
@@ -2444,7 +2502,7 @@ public:
         m_CommandList->writeBuffer(m_SkyCB, &skyParams, sizeof(skyParams));
 
         dm::affine3 worldToView = m_Camera.GetWorldToViewMatrix();
-        dm::float4x4 projection = perspProjD3DStyleReverse(dm::PI_f * 0.25f, windowViewport.width() / windowViewport.height(), 0.1f);
+        dm::float4x4 projection = perspProjD3DStyleReverse(m_FovRad, windowViewport.width() / windowViewport.height(), 0.1f);
         dm::float4x4 viewProj = affineToHomogeneous(worldToView) * projection;
 
         FrameConstants frameConstants = {};
@@ -2822,7 +2880,7 @@ public:
 
         nvrhi::Viewport windowViewport(float(fbinfo.width), float(fbinfo.height));
         m_RasterView.SetViewport(windowViewport);
-        m_RasterView.SetMatrices(worldToView, perspProjD3DStyleReverse(dm::PI_f * 0.25f, windowViewport.width() / windowViewport.height(), 0.1f));
+        m_RasterView.SetMatrices(worldToView, perspProjD3DStyleReverse(m_FovRad, windowViewport.width() / windowViewport.height(), 0.1f));
         m_RasterView.UpdateCache();
 
         if (!m_RasterSkyPass)

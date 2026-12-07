@@ -39,57 +39,6 @@ using namespace donut::math;
 
 namespace
 {
-    struct Vertex
-    {
-        dm::float3 pos;
-        dm::float3 normal;
-    };
-
-    const Vertex g_Cube[] = {
-        {{-1,-1, 1}, {0,0,1}}, {{ 1,-1, 1}, {0,0,1}}, {{ 1, 1, 1}, {0,0,1}}, {{-1, 1, 1}, {0,0,1}},
-        {{-1,-1,-1}, {0,0,-1}}, {{-1, 1,-1}, {0,0,-1}}, {{ 1, 1,-1}, {0,0,-1}}, {{ 1,-1,-1}, {0,0,-1}},
-        {{-1, 1,-1}, {0,1,0}}, {{-1, 1, 1}, {0,1,0}}, {{ 1, 1, 1}, {0,1,0}}, {{ 1, 1,-1}, {0,1,0}},
-        {{-1,-1,-1}, {0,-1,0}}, {{ 1,-1,-1}, {0,-1,0}}, {{ 1,-1, 1}, {0,-1,0}}, {{-1,-1, 1}, {0,-1,0}},
-        {{ 1,-1,-1}, {1,0,0}}, {{ 1, 1,-1}, {1,0,0}}, {{ 1, 1, 1}, {1,0,0}}, {{ 1,-1, 1}, {1,0,0}},
-        {{-1,-1,-1}, {-1,0,0}}, {{-1,-1, 1}, {-1,0,0}}, {{-1, 1, 1}, {-1,0,0}}, {{-1, 1,-1}, {-1,0,0}},
-    };
-
-    const uint16_t g_CubeIndices[] = {
-        0,1,2, 0,2,3, 4,5,6, 4,6,7, 8,9,10, 8,10,11,
-        12,13,14, 12,14,15, 16,17,18, 16,18,19, 20,21,22, 20,22,23,
-    };
-
-    struct DrawEntry
-    {
-        dm::float4x4 viewProj;
-        dm::float4x4 model;
-        dm::float4 color;
-        dm::float4 lightDir;
-        float padding[24];
-    };
-    static_assert(sizeof(DrawEntry) == 256, "DrawEntry must be 256 bytes");
-
-    constexpr uint32_t c_MaxDraws = 512;
-
-    dm::float3x3 QuatToMatrix(const dm::quaternion<float>& q)
-    {
-        const float x = q.x, y = q.y, z = q.z, w = q.w;
-        return dm::float3x3(
-            dm::float3(1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w)),
-            dm::float3(2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w)),
-            dm::float3(2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y)));
-    }
-
-    dm::float4x4 MakeModel(const dm::float3& translation, const dm::quaternion<float>& rotation, const dm::float3& scaling)
-    {
-        dm::float3x3 r = QuatToMatrix(rotation);
-        dm::float3x3 linear = dm::float3x3(
-            dm::float3(r[0][0] * scaling.x, r[0][1] * scaling.y, r[0][2] * scaling.z),
-            dm::float3(r[1][0] * scaling.x, r[1][1] * scaling.y, r[1][2] * scaling.z),
-            dm::float3(r[2][0] * scaling.x, r[2][1] * scaling.y, r[2][2] * scaling.z));
-        return affineToHomogeneous(dm::affine3(linear, translation));
-    }
-
     bool RayBox(const dm::float3& origin, const dm::float3& dir, const dm::float3& center, const dm::float3& half, float& tHit)
     {
         float tMin = 0.f;
@@ -202,54 +151,6 @@ public:
             return false;
 
 
-        m_VertexShader = shaderFactory->CreateShader("app/editor.hlsl", "main_vs", nullptr, nvrhi::ShaderType::Vertex);
-        m_PixelShader = shaderFactory->CreateShader("app/editor.hlsl", "main_ps", nullptr, nvrhi::ShaderType::Pixel);
-        if (!m_VertexShader || !m_PixelShader)
-            return false;
-
-        nvrhi::VertexAttributeDesc attributes[] = {
-            nvrhi::VertexAttributeDesc().setName("POSITION").setFormat(nvrhi::Format::RGB32_FLOAT).setOffset(0).setBufferIndex(0).setElementStride(sizeof(Vertex)),
-            nvrhi::VertexAttributeDesc().setName("NORMAL").setFormat(nvrhi::Format::RGB32_FLOAT).setOffset(12).setBufferIndex(0).setElementStride(sizeof(Vertex)),
-        };
-        m_InputLayout = GetDevice()->createInputLayout(attributes, uint32_t(std::size(attributes)), m_VertexShader);
-
-        m_ConstantBuffer = GetDevice()->createBuffer(nvrhi::utils::CreateStaticConstantBufferDesc(sizeof(DrawEntry) * c_MaxDraws, "EditorDraws")
-            .setInitialState(nvrhi::ResourceStates::ConstantBuffer).setKeepInitialState(true));
-
-        for (uint32_t i = 0; i < c_MaxDraws; ++i)
-        {
-            nvrhi::BindingSetDesc desc;
-            desc.bindings = { nvrhi::BindingSetItem::ConstantBuffer(0, m_ConstantBuffer, nvrhi::BufferRange(sizeof(DrawEntry) * i, sizeof(DrawEntry))) };
-            if (!nvrhi::utils::CreateBindingSetAndLayout(GetDevice(), nvrhi::ShaderType::All, 0, desc, m_BindingLayout, m_BindingSets[i]))
-                return false;
-        }
-
-        m_CommandList = GetDevice()->createCommandList();
-        m_CommandList->open();
-
-        nvrhi::BufferDesc vb;
-        vb.byteSize = sizeof(g_Cube);
-        vb.isVertexBuffer = true;
-        vb.debugName = "EditorCubeVB";
-        vb.initialState = nvrhi::ResourceStates::CopyDest;
-        m_VertexBuffer = GetDevice()->createBuffer(vb);
-        m_CommandList->beginTrackingBufferState(m_VertexBuffer, nvrhi::ResourceStates::CopyDest);
-        m_CommandList->writeBuffer(m_VertexBuffer, g_Cube, sizeof(g_Cube));
-        m_CommandList->setPermanentBufferState(m_VertexBuffer, nvrhi::ResourceStates::VertexBuffer);
-
-        nvrhi::BufferDesc ib;
-        ib.byteSize = sizeof(g_CubeIndices);
-        ib.isIndexBuffer = true;
-        ib.debugName = "EditorCubeIB";
-        ib.initialState = nvrhi::ResourceStates::CopyDest;
-        m_IndexBuffer = GetDevice()->createBuffer(ib);
-        m_CommandList->beginTrackingBufferState(m_IndexBuffer, nvrhi::ResourceStates::CopyDest);
-        m_CommandList->writeBuffer(m_IndexBuffer, g_CubeIndices, sizeof(g_CubeIndices));
-        m_CommandList->setPermanentBufferState(m_IndexBuffer, nvrhi::ResourceStates::IndexBuffer);
-
-        m_CommandList->close();
-        GetDevice()->executeCommandList(m_CommandList);
-
         m_Camera.LookAt(dm::float3(0.f, 3.f, 8.f), dm::float3(0.f, 1.f, 0.f));
         m_Camera.SetMoveSpeed(6.f);
 
@@ -350,6 +251,8 @@ public:
             m_PrePlayTransforms.clear();
             m_UndoStack.clear();
             m_RedoStack.clear();
+            m_Hidden.clear();
+            m_LastSynced.clear();
             m_GizmoActive = 0;
             m_GizmoHover = 0;
             m_DragEntity = entt::null;
@@ -379,6 +282,11 @@ public:
 
     void SaveStage(const std::filesystem::path& path)
     {
+        if (path.empty())
+        {
+            m_ShowSaveDialog = true;
+            return;
+        }
         if (m_Stage.Save(path))
         {
             m_StageFile = path;
@@ -418,7 +326,8 @@ public:
             Log("Stopped");
             return;
         }
-        SaveStage(m_StageFile);
+        if (!m_StageFile.empty())
+            SaveStage(m_StageFile);
         if (!RtActive())
             return;
         m_PrevCamPos = m_Rt.GetCameraPosition();
@@ -508,6 +417,19 @@ public:
         {
             if (key == GLFW_KEY_Z) { Undo(); return true; }
             if (key == GLFW_KEY_Y) { Redo(); return true; }
+            if (key == GLFW_KEY_S) { SaveStage(m_StageFile); return true; }
+            if (key == GLFW_KEY_O) { m_ShowOpenDialog = true; return true; }
+            if (key == GLFW_KEY_D) { DuplicateSelected(); return true; }
+        }
+        if (action == GLFW_PRESS && !m_Playing && !(mods & GLFW_MOD_CONTROL))
+        {
+            if (key == GLFW_KEY_DELETE || key == GLFW_KEY_BACKSPACE) { RequestConfirm("remove", {}); return true; }
+            if (key == GLFW_KEY_F) { FrameSelected(); return true; }
+            if (key == GLFW_KEY_ESCAPE) { m_Selected = entt::null; return true; }
+            if (key == GLFW_KEY_1) { m_GizmoMode = 0; return true; }
+            if (key == GLFW_KEY_2) { m_GizmoMode = 1; return true; }
+            if (key == GLFW_KEY_3) { m_GizmoMode = 2; return true; }
+            if (key == GLFW_KEY_T) { m_GizmoLocal = !m_GizmoLocal; return true; }
         }
         if (key == GLFW_KEY_F8 && action == GLFW_PRESS && m_RtReady && !m_Playing)
         {
@@ -567,7 +489,6 @@ public:
 
     void BackBufferResizing() override
     {
-        m_Pipeline = nullptr;
         ImGui_Renderer::BackBufferResizing();
     }
 
@@ -685,14 +606,11 @@ protected:
     void PickAtMouse()
     {
         const ImVec2 mouse = ImGui::GetIO().MousePos;
-        const ImVec2 rel = ImVec2(mouse.x - m_ViewportPos.x, mouse.y - m_ViewportPos.y);
-        if (rel.x < 0 || rel.y < 0 || rel.x > m_ViewportSize.x || rel.y > m_ViewportSize.y)
-            return;
-
-        const float ndcX = (rel.x / m_ViewportSize.x) * 2.f - 1.f;
-        const float ndcY = 1.f - (rel.y / m_ViewportSize.y) * 2.f;
-        const float aspect = m_ViewportSize.x / std::max(m_ViewportSize.y, 1.f);
-        const dm::float4x4 proj = perspProjD3DStyleReverse(dm::PI_f * 0.25f, aspect, 0.1f);
+        const ImVec2 display = ImGui::GetIO().DisplaySize;
+        const float ndcX = (mouse.x / std::max(display.x, 1.f)) * 2.f - 1.f;
+        const float ndcY = 1.f - (mouse.y / std::max(display.y, 1.f)) * 2.f;
+        const float aspect = display.x / std::max(display.y, 1.f);
+        const dm::float4x4 proj = perspProjD3DStyleReverse(m_Rt.GetFovRadians(), aspect, 0.1f);
         const dm::float4x4 viewProj = affineToHomogeneous(RtActive() ? m_Rt.GetCameraWorldToView() : m_Camera.GetWorldToViewMatrix()) * proj;
         const dm::float4x4 inv = inverse(viewProj);
 
@@ -738,89 +656,6 @@ protected:
         m_Selected = best;
         if (best != entt::null)
             Log("Selected prim #" + std::to_string(uint32_t(best)));
-    }
-
-    void RenderProxies(nvrhi::IFramebuffer* framebuffer)
-    {
-        const auto& fbinfo = framebuffer->getFramebufferInfo();
-        const float aspect = float(fbinfo.width) / float(fbinfo.height);
-        dm::float4x4 proj = perspProjD3DStyleReverse(dm::PI_f * 0.25f, aspect, 0.1f);
-        dm::float4x4 viewProj = affineToHomogeneous(m_Camera.GetWorldToViewMatrix()) * proj;
-
-        dm::float4 lightDir = dm::float4(0.3f, -1.f, 0.2f, 0.f);
-        for (ecs::Prim prim : m_Stage.GetPrims())
-        {
-            if (prim.HasAttribute<ecs::DirectionalLightAttribute>())
-            {
-                lightDir = dm::float4(prim.GetAttribute<ecs::DirectionalLightAttribute>().direction, 0.f);
-                break;
-            }
-        }
-
-        if (!m_Pipeline)
-        {
-            nvrhi::GraphicsPipelineDesc desc;
-            desc.VS = m_VertexShader;
-            desc.PS = m_PixelShader;
-            desc.inputLayout = m_InputLayout;
-            desc.bindingLayouts = { m_BindingLayout };
-            desc.primType = nvrhi::PrimitiveType::TriangleList;
-            desc.renderState.depthStencilState.depthTestEnable = true;
-            desc.renderState.depthStencilState.depthWriteEnable = true;
-            desc.renderState.depthStencilState.depthFunc = nvrhi::ComparisonFunc::GreaterOrEqual;
-            desc.renderState.rasterState.cullMode = nvrhi::RasterCullMode::None;
-            m_Pipeline = GetDevice()->createGraphicsPipeline(desc, fbinfo);
-        }
-
-        std::vector<DrawEntry> entries;
-        DrawEntry ground = {};
-        ground.viewProj = viewProj;
-        ground.model = MakeModel(dm::float3(0.f, -0.1f, 0.f), dm::quaternion<float>(0.f, 0.f, 0.f, 1.f), dm::float3(40.f, 0.05f, 40.f));
-        ground.color = dm::float4(0.16f, 0.17f, 0.18f, 1.f);
-        ground.lightDir = lightDir;
-        entries.push_back(ground);
-
-        for (ecs::Prim prim : m_Stage.GetPrims())
-        {
-            if (entries.size() >= c_MaxDraws)
-                break;
-            if (m_Hidden.count(prim.GetEntity()))
-                continue;
-            dm::float3 t, s; dm::quaternion<float> r; dm::float4 c;
-            GetProxy(prim, t, r, s, c);
-            DrawEntry entry = {};
-            entry.viewProj = viewProj;
-            entry.model = MakeModel(t, r, s);
-            entry.color = c;
-            entry.lightDir = lightDir;
-            entries.push_back(entry);
-        }
-
-        m_CommandList->open();
-        nvrhi::utils::ClearColorAttachment(m_CommandList, framebuffer, 0, nvrhi::Color(0.086f, 0.090f, 0.098f, 1.f));
-        nvrhi::utils::ClearDepthStencilAttachment(m_CommandList, framebuffer, 0.f, 0);
-
-        for (size_t i = 0; i < entries.size(); ++i)
-            m_CommandList->writeBuffer(m_ConstantBuffer, &entries[i], sizeof(DrawEntry), sizeof(DrawEntry) * i);
-
-        nvrhi::GraphicsState state;
-        state.pipeline = m_Pipeline;
-        state.framebuffer = framebuffer;
-        state.viewport.addViewportAndScissorRect(fbinfo.getViewport());
-        state.vertexBuffers.push_back({ m_VertexBuffer, 0, 0 });
-        state.indexBuffer = { m_IndexBuffer, nvrhi::Format::R16_UINT, 0 };
-
-        for (size_t i = 0; i < entries.size(); ++i)
-        {
-            state.bindings = { m_BindingSets[i] };
-            m_CommandList->setGraphicsState(state);
-            nvrhi::DrawArguments args;
-            args.vertexCount = uint32_t(std::size(g_CubeIndices));
-            m_CommandList->drawIndexed(args);
-        }
-
-        m_CommandList->close();
-        GetDevice()->executeCommandList(m_CommandList);
     }
 
     dm::float3 GetPlacementPosition() const
@@ -870,6 +705,122 @@ protected:
         Log(directional ? "Added Directional Light" : "Added Point Light");
     }
 
+    void RemoveSelected()
+    {
+        if (m_Selected == entt::null)
+            return;
+        ecs::Prim prim(m_Stage.GetRegistry(), m_Selected);
+        if (prim.IsValid())
+        {
+            if (prim.HasAttribute<ecs::NameAttribute>())
+            {
+                const std::string name = prim.GetAttribute<ecs::NameAttribute>().value;
+                if (prim.HasAttribute<ecs::ModelAttribute>())
+                    m_Rt.SetModelVisible(name, false);
+                else
+                    m_Rt.RemoveObject(name);
+            }
+            m_AddedObjects.erase(m_Selected);
+            m_PrePlayTransforms.erase(m_Selected);
+            m_Hidden.erase(m_Selected);
+            m_Stage.GetRegistry().destroy(m_Selected);
+        }
+        m_Selected = entt::null;
+        m_GizmoActive = 0;
+        m_GizmoHover = 0;
+        Log("Removed prim");
+    }
+
+    void DuplicateSelected()
+    {
+        if (m_Selected == entt::null)
+            return;
+        ecs::Prim src(m_Stage.GetRegistry(), m_Selected);
+        if (!src.IsValid())
+            return;
+        ecs::Prim dst = m_Stage.CreatePrim();
+        auto& reg = m_Stage.GetRegistry();
+        const entt::entity s = src.GetEntity(), d = dst.GetEntity();
+        if (src.HasAttribute<ecs::NameAttribute>()) dst.AddAttribute<ecs::NameAttribute>() = src.GetAttribute<ecs::NameAttribute>();
+        if (src.HasAttribute<ecs::TagAttribute>()) dst.AddAttribute<ecs::TagAttribute>() = src.GetAttribute<ecs::TagAttribute>();
+        if (src.HasAttribute<ecs::TransformAttribute>()) dst.AddAttribute<ecs::TransformAttribute>() = src.GetAttribute<ecs::TransformAttribute>();
+        if (src.HasAttribute<ecs::ModelAttribute>()) dst.AddAttribute<ecs::ModelAttribute>() = src.GetAttribute<ecs::ModelAttribute>();
+        if (src.HasAttribute<ecs::CameraAttribute>()) dst.AddAttribute<ecs::CameraAttribute>() = src.GetAttribute<ecs::CameraAttribute>();
+        if (src.HasAttribute<ecs::DirectionalLightAttribute>()) dst.AddAttribute<ecs::DirectionalLightAttribute>() = src.GetAttribute<ecs::DirectionalLightAttribute>();
+        if (src.HasAttribute<ecs::SkyAttribute>()) dst.AddAttribute<ecs::SkyAttribute>() = src.GetAttribute<ecs::SkyAttribute>();
+        if (src.HasAttribute<ecs::PrimitiveAttribute>()) dst.AddAttribute<ecs::PrimitiveAttribute>() = src.GetAttribute<ecs::PrimitiveAttribute>();
+        if (src.HasAttribute<ecs::JoltPhysicsAttribute>()) dst.AddAttribute<ecs::JoltPhysicsAttribute>() = src.GetAttribute<ecs::JoltPhysicsAttribute>();
+        (void)reg;
+        if (dst.HasAttribute<ecs::TransformAttribute>())
+            dst.GetAttribute<ecs::TransformAttribute>().translation += dm::float3(1.f, 0.f, 0.f);
+        if (dst.HasAttribute<ecs::NameAttribute>())
+            dst.GetAttribute<ecs::NameAttribute>().value += "_copy";
+        m_Selected = dst.GetEntity();
+        m_Dirty = true;
+        Log("Duplicated prim");
+    }
+
+    void FrameSelected()
+    {
+        dm::float3 target(0.f);
+        if (m_Selected != entt::null)
+        {
+            ecs::Prim prim(m_Stage.GetRegistry(), m_Selected);
+            if (prim.IsValid() && prim.HasAttribute<ecs::TransformAttribute>())
+                target = prim.GetAttribute<ecs::TransformAttribute>().translation;
+        }
+        else
+            target = m_Rt.GetSceneCenter();
+        const dm::float3 pos = target + dm::float3(0.f, 2.f, -6.f);
+        m_Rt.SetCameraLookAt(pos, target);
+        if (!m_RtEnabled)
+            m_Camera.LookAt(pos, target);
+    }
+
+    void RequestConfirm(const std::string& action, const std::filesystem::path& path)
+    {
+        if (!m_Dirty)
+        {
+            if (action == "load") RestartWithStage(path);
+            else if (action == "reload") RestartWithStage(m_StageFile);
+            else if (action == "remove") RemoveSelected();
+            return;
+        }
+        m_ConfirmAction = action;
+        m_ConfirmPath = path;
+    }
+
+    void DrawConfirmDialog()
+    {
+        if (m_ConfirmAction.empty())
+            return;
+        ImGui::OpenPopup("Unsaved changes");
+        const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+        ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        if (ImGui::BeginPopupModal("Unsaved changes", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+        {
+            ImGui::Text("Discard unsaved changes and %s?", m_ConfirmAction.c_str());
+            if (ImGui::Button("Discard", ImVec2(120, 0)))
+            {
+                const std::string action = m_ConfirmAction;
+                const std::filesystem::path path = m_ConfirmPath;
+                m_ConfirmAction.clear();
+                m_Dirty = false;
+                ImGui::CloseCurrentPopup();
+                if (action == "load") RestartWithStage(path);
+                else if (action == "reload") RestartWithStage(m_StageFile);
+                else if (action == "remove") RemoveSelected();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel", ImVec2(120, 0)))
+            {
+                m_ConfirmAction.clear();
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
+    }
+
     void SyncAddedObjects()
     {
         if (!m_RtReady)
@@ -881,6 +832,35 @@ protected:
                 continue;
             const auto& t = prim.GetAttribute<ecs::TransformAttribute>();
             m_Rt.SetObjectTransform(objName, t.translation, t.rotation, t.scaling);
+        }
+        for (ecs::Prim prim : m_Stage.GetPrims())
+        {
+            if (!prim.HasAttribute<ecs::ModelAttribute>() || !prim.HasAttribute<ecs::TransformAttribute>() || !prim.HasAttribute<ecs::NameAttribute>())
+                continue;
+            const auto& t = prim.GetAttribute<ecs::TransformAttribute>();
+            const std::string name = prim.GetAttribute<ecs::NameAttribute>().value;
+            auto it = m_LastSynced.find(name);
+            bool changed = (it == m_LastSynced.end());
+            if (!changed)
+            {
+                const auto& b = it->second;
+                changed = b.translation.x != t.translation.x || b.translation.y != t.translation.y || b.translation.z != t.translation.z
+                    || b.rotation.x != t.rotation.x || b.rotation.y != t.rotation.y || b.rotation.z != t.rotation.z || b.rotation.w != t.rotation.w
+                    || b.scaling.x != t.scaling.x || b.scaling.y != t.scaling.y || b.scaling.z != t.scaling.z;
+            }
+            if (changed)
+            {
+                m_Rt.SetModelTransform(name, t.translation, t.rotation, t.scaling);
+                m_LastSynced[name] = t;
+            }
+        }
+        for (ecs::Prim prim : m_Stage.GetPrims())
+        {
+            if (prim.HasAttribute<ecs::CameraAttribute>())
+            {
+                m_Rt.SetFovDegrees(prim.GetAttribute<ecs::CameraAttribute>().fovDegrees);
+                break;
+            }
         }
     }
 
@@ -951,7 +931,7 @@ protected:
                 if (ImGui::MenuItem(ICON_FA_FLOPPY_DISK " Save As..."))
                     m_ShowSaveDialog = true;
                 if (ImGui::MenuItem(ICON_FA_ROTATE " Reload"))
-                    RestartWithStage(m_StageFile);
+                    RequestConfirm("reload", {});
                 ImGui::Separator();
                 if (ImGui::MenuItem(ICON_FA_PLAY " Play"))
                     Play();
@@ -1003,6 +983,16 @@ protected:
                 if (ImGui::MenuItem("CMAA2 (AA)", nullptr, &m_Cmaa2Enabled, m_RtEnabled))
                     m_Rt.SetCmaa2Enabled(m_Cmaa2Enabled);
                 ImGui::Separator();
+                ImGui::MenuItem("Stats Overlay", nullptr, &m_ShowStats);
+                if (ImGui::BeginMenu("Gizmo Mode"))
+                {
+                    if (ImGui::MenuItem("Translate (1)", nullptr, m_GizmoMode == 0)) m_GizmoMode = 0;
+                    if (ImGui::MenuItem("Rotate (2)", nullptr, m_GizmoMode == 1)) m_GizmoMode = 1;
+                    if (ImGui::MenuItem("Scale (3)", nullptr, m_GizmoMode == 2)) m_GizmoMode = 2;
+                    ImGui::MenuItem("Local Space (T)", nullptr, &m_GizmoLocal);
+                    ImGui::EndMenu();
+                }
+                ImGui::Separator();
                 if (ImGui::MenuItem("FSR 3.1 Upscale", nullptr, &m_FsrEnabled, m_RtEnabled))
                     m_Rt.SetFsrEnabled(m_FsrEnabled);
                 if (m_FsrEnabled && m_RtEnabled)
@@ -1052,6 +1042,7 @@ protected:
             DrawEditorGizmo();
             DrawViewportIcons();
         }
+        DrawViewportOverlays();
 
         ImGuiViewport* mainVp = ImGui::GetMainViewport();
         ImGuiDockNode* centralNode = ImGui::DockBuilderGetCentralNode(dock);
@@ -1072,6 +1063,7 @@ protected:
         m_ViewportFocused = m_ViewportHovered;
 
         DrawFileDialogs();
+        DrawConfirmDialog();
     }
 
     void DrawFileDialogs()
@@ -1123,7 +1115,7 @@ protected:
             ImGui::EndChild();
             if (ImGui::Button("Load", ImVec2(120, 0)) && !m_BrowseSelection.empty())
             {
-                RestartWithStage(m_BrowseSelection);
+                RequestConfirm("load", m_BrowseSelection);
                 ImGui::CloseCurrentPopup();
             }
             ImGui::SameLine();
@@ -1164,6 +1156,8 @@ protected:
             m_Rt.SetSunEnabled(!hidden);
         else if (prim.HasAttribute<ecs::SkyAttribute>())
             m_Rt.SetSkyEnabled(!hidden);
+        else if (prim.HasAttribute<ecs::NameAttribute>() && m_AddedObjects.count(prim.GetEntity()))
+            m_Rt.SetObjectVisible(prim.GetAttribute<ecs::NameAttribute>().value, !hidden);
     }
 
     static float DistancePointSegment(const ImVec2& p, const ImVec2& a, const ImVec2& b)
@@ -1201,11 +1195,41 @@ protected:
             a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w);
     }
 
+    static dm::float3 RotateVec(const dm::quaternion<float>& q, const dm::float3& v)
+    {
+        const dm::quaternion<float> p = dm::quaternion<float>(0.f, v.x, v.y, v.z);
+        const dm::quaternion<float> r = q * p * dm::conjugate(q);
+        return dm::float3(r.x, r.y, r.z);
+    }
+
+    static dm::float3 QuatToEulerDeg(const dm::float4& q)
+    {
+        const float x = q.x, y = q.y, z = q.z, w = q.w;
+        const float sinp = 2.f * (w * y - z * x);
+        const float pitch = std::abs(sinp) >= 1.f ? std::copysign(dm::PI_f * 0.5f, sinp) : std::asin(sinp);
+        const float roll = std::atan2(2.f * (w * x + y * z), 1.f - 2.f * (x * x + y * y));
+        const float yaw = std::atan2(2.f * (w * z + x * y), 1.f - 2.f * (y * y + z * z));
+        return dm::float3(roll, pitch, yaw) * (180.f / dm::PI_f);
+    }
+
+    static dm::float4 EulerDegToQuat(const dm::float3& e)
+    {
+        const float r = e.x * dm::PI_f / 180.f, p = e.y * dm::PI_f / 180.f, y = e.z * dm::PI_f / 180.f;
+        const float cr = std::cos(r * 0.5f), sr = std::sin(r * 0.5f);
+        const float cp = std::cos(p * 0.5f), sp = std::sin(p * 0.5f);
+        const float cy = std::cos(y * 0.5f), sy = std::sin(y * 0.5f);
+        return dm::float4(
+            sr * cp * cy - cr * sp * sy,
+            cr * sp * cy + sr * cp * sy,
+            cr * cp * sy - sr * sp * cy,
+            cr * cp * cy + sr * sp * sy);
+    }
+
     bool ProjectToScreen(const dm::float3& world, ImVec2& out) const
     {
         const ImVec2 display = ImGui::GetIO().DisplaySize;
         const float aspect = display.x / std::max(display.y, 1.f);
-        const dm::float4x4 proj = dm::perspProjD3DStyleReverse(dm::PI_f * 0.25f, aspect, 0.1f);
+        const dm::float4x4 proj = dm::perspProjD3DStyleReverse(m_Rt.GetFovRadians(), aspect, 0.1f);
         const dm::float4x4 viewProj = dm::affineToHomogeneous(m_Rt.GetCameraWorldToView()) * proj;
         dm::float4 clip = dm::float4(world, 1.f) * viewProj;
         if (clip.w <= 1e-4f)
@@ -1240,7 +1264,13 @@ protected:
         }
         const float distanceToCamera = dm::length(gizmoCenter - m_Rt.GetCameraPosition());
         const float worldSize = std::max(0.25f, distanceToCamera * 0.12f);
-        const dm::float3 axes[3] = { dm::float3(1.f, 0.f, 0.f), dm::float3(0.f, 1.f, 0.f), dm::float3(0.f, 0.f, 1.f) };
+        dm::float3 axes[3] = { dm::float3(1.f, 0.f, 0.f), dm::float3(0.f, 1.f, 0.f), dm::float3(0.f, 0.f, 1.f) };
+        if (m_GizmoLocal)
+        {
+            const dm::quaternion<float> q = dm::quaternion<float>::fromXYZW(transform.rotation);
+            for (int i = 0; i < 3; i++)
+                axes[i] = RotateVec(q, axes[i]);
+        }
         ImVec2 ends[3];
         bool endValid[3] = { false, false, false };
         for (int i = 0; i < 3; i++)
@@ -1258,6 +1288,7 @@ protected:
         int hover = 0;
         if (!isLight)
         {
+            if (m_GizmoMode == 2)
             for (int i = 0; i < 3; i++)
             {
                 if (!endValid[i])
@@ -1269,7 +1300,7 @@ protected:
                 if (dx * dx + dy * dy < 100.f)
                     hover = 7 + i;
             }
-            if (hover == 0)
+            if (hover == 0 && m_GizmoMode == 0)
             {
                 for (int i = 0; i < 3; i++)
                 {
@@ -1278,7 +1309,7 @@ protected:
                 }
             }
         }
-        if (hover == 0)
+        if (hover == 0 && m_GizmoMode == 1)
         {
             for (int i = 0; i < 3; i++)
             {
@@ -1310,6 +1341,7 @@ protected:
             }
         }
         m_GizmoHover = hover;
+        if (m_GizmoMode == 1)
         for (int i = 0; i < 3; i++)
         {
             const dm::float3 u = axes[(i + 1) % 3];
@@ -1341,24 +1373,30 @@ protected:
                     continue;
                 const bool translateHighlighted = (m_GizmoHover == 1 + i || m_GizmoActive == 1 + i);
                 const bool scaleHighlighted = (m_GizmoHover == 7 + i || m_GizmoActive == 7 + i);
-                drawList->AddLine(origin, ends[i], AxisColor(i, translateHighlighted), translateHighlighted ? 3.f : 2.f);
                 const float dirX = ends[i].x - origin.x;
                 const float dirY = ends[i].y - origin.y;
                 const float dirLength = std::sqrt(dirX * dirX + dirY * dirY);
-                if (dirLength > 1.f)
+                if (m_GizmoMode == 0)
                 {
-                    const float dx = dirX / dirLength;
-                    const float dy = dirY / dirLength;
-                    const ImVec2 base(ends[i].x - dx * 12.f, ends[i].y - dy * 12.f);
-                    drawList->AddTriangleFilled(
-                        ends[i],
-                        ImVec2(base.x - dy * 6.f, base.y + dx * 6.f),
-                        ImVec2(base.x + dy * 6.f, base.y - dx * 6.f),
-                        AxisColor(i, translateHighlighted));
+                    drawList->AddLine(origin, ends[i], AxisColor(i, translateHighlighted), translateHighlighted ? 3.f : 2.f);
+                    if (dirLength > 1.f)
+                    {
+                        const float dx = dirX / dirLength;
+                        const float dy = dirY / dirLength;
+                        const ImVec2 base(ends[i].x - dx * 12.f, ends[i].y - dy * 12.f);
+                        drawList->AddTriangleFilled(
+                            ends[i],
+                            ImVec2(base.x - dy * 6.f, base.y + dx * 6.f),
+                            ImVec2(base.x + dy * 6.f, base.y - dx * 6.f),
+                            AxisColor(i, translateHighlighted));
+                    }
                 }
-                const float sx = origin.x + dirX * 1.15f;
-                const float sy = origin.y + dirY * 1.15f;
-                drawList->AddRectFilled(ImVec2(sx - 5.f, sy - 5.f), ImVec2(sx + 5.f, sy + 5.f), AxisColor(i, scaleHighlighted));
+                if (m_GizmoMode == 2)
+                {
+                    const float sx = origin.x + dirX * 1.15f;
+                    const float sy = origin.y + dirY * 1.15f;
+                    drawList->AddRectFilled(ImVec2(sx - 5.f, sy - 5.f), ImVec2(sx + 5.f, sy + 5.f), AxisColor(i, scaleHighlighted));
+                }
             }
         }
         if (hover != 0 && m_GizmoActive == 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
@@ -1378,6 +1416,7 @@ protected:
                 const auto& current = dragPrim.GetAttribute<ecs::TransformAttribute>();
                 m_UndoStack.push_back({ m_DragEntity, m_DragStartTransform, current });
                 m_RedoStack.clear();
+                m_Dirty = true;
             }
             m_GizmoActive = 0;
         }
@@ -1392,15 +1431,38 @@ protected:
         const float deltaY = mouse.y - m_DragStartMouse.y;
         if (mode == 1)
         {
-            const float startAngle = std::atan2(m_DragStartMouse.y - origin.y, m_DragStartMouse.x - origin.x);
-            const float currentAngle = std::atan2(mouse.y - origin.y, mouse.x - origin.x);
-            float angleDelta = currentAngle - startAngle;
+            const dm::float3 axis = axes[axisIndex];
+            dm::float3 u = dm::cross(axis, dm::float3(0.f, 1.f, 0.f));
+            if (dm::length(u) < 1e-4f)
+                u = dm::cross(axis, dm::float3(1.f, 0.f, 0.f));
+            u = dm::normalize(u);
+            const dm::float3 v = dm::cross(axis, u);
+            const ImVec2 disp = ImGui::GetIO().DisplaySize;
+            const dm::float4x4 pr = perspProjD3DStyleReverse(m_Rt.GetFovRadians(), disp.x / std::max(disp.y, 1.f), 0.1f);
+            const dm::float4x4 inv = inverse(affineToHomogeneous(m_Rt.GetCameraWorldToView()) * pr);
+            auto rayAngle = [&](const ImVec2& mp) -> float
+            {
+                const float nx = (mp.x / disp.x) * 2.f - 1.f;
+                const float ny = 1.f - (mp.y / disp.y) * 2.f;
+                const dm::float4 nH = inv * dm::float4(nx, ny, 1.f, 1.f);
+                const dm::float4 fH = inv * dm::float4(nx, ny, 0.f, 1.f);
+                const dm::float3 o = dm::float3(nH.x / nH.w, nH.y / nH.w, nH.z / nH.w);
+                const dm::float3 f = dm::float3(fH.x / fH.w, fH.y / fH.w, fH.z / fH.w);
+                const dm::float3 d = dm::normalize(f - o);
+                const float denom = dm::dot(d, axis);
+                if (std::abs(denom) < 1e-5f)
+                    return 0.f;
+                const float t = dm::dot(gizmoCenter - o, axis) / denom;
+                const dm::float3 p = o + d * t - gizmoCenter;
+                return std::atan2(dm::dot(p, v), dm::dot(p, u));
+            };
+            float angleDelta = rayAngle(mouse) - rayAngle(m_DragStartMouse);
             while (angleDelta > dm::PI_f)
                 angleDelta -= 2.f * dm::PI_f;
             while (angleDelta < -dm::PI_f)
                 angleDelta += 2.f * dm::PI_f;
             const dm::quaternion<float> startRotation = dm::quaternion<float>::fromXYZW(m_DragStartTransform.rotation);
-            const dm::quaternion<float> deltaRotation = dm::rotationQuat(axes[axisIndex], angleDelta);
+            const dm::quaternion<float> deltaRotation = dm::rotationQuat(axis, angleDelta);
             const dm::quaternion<float> result = dm::normalize(MultiplyQuat(deltaRotation, startRotation));
             transform.rotation = dm::float4(result.x, result.y, result.z, result.w);
             drawList->PopClipRect();
@@ -1474,6 +1536,50 @@ protected:
         drawList->PopClipRect();
     }
 
+    void DrawViewportOverlays()
+    {
+        ImDrawList* drawList = ImGui::GetForegroundDrawList();
+        drawList->PushClipRect(m_ViewportPos, ImVec2(m_ViewportPos.x + m_ViewportSize.x, m_ViewportPos.y + m_ViewportSize.y), true);
+        if (m_Selected != entt::null)
+        {
+            ecs::Prim prim(m_Stage.GetRegistry(), m_Selected);
+            if (prim.IsValid())
+            {
+                dm::float3 t, s; dm::quaternion<float> r; dm::float4 c;
+                GetProxy(prim, t, r, s, c);
+                ImVec2 mn(1e9f, 1e9f), mx(-1e9f, -1e9f);
+                bool any = false;
+                for (int i = 0; i < 8; i++)
+                {
+                    const dm::float3 local((i & 1) ? s.x : -s.x, (i & 2) ? s.y : -s.y, (i & 4) ? s.z : -s.z);
+                    const dm::float3 world = t + RotateVec(r, local);
+                    ImVec2 screen;
+                    if (ProjectToScreen(world, screen))
+                    {
+                        any = true;
+                        mn.x = std::min(mn.x, screen.x); mn.y = std::min(mn.y, screen.y);
+                        mx.x = std::max(mx.x, screen.x); mx.y = std::max(mx.y, screen.y);
+                    }
+                }
+                if (any)
+                {
+                    drawList->AddRect(mn, mx, IM_COL32(255, 140, 40, 255), 0.f, 0, 1.5f);
+                    const std::string name = prim.HasAttribute<ecs::NameAttribute>() ? prim.GetAttribute<ecs::NameAttribute>().value : "prim";
+                    drawList->AddText(ImVec2(mn.x, mn.y - 16.f), IM_COL32(255, 140, 40, 255), name.c_str());
+                }
+            }
+        }
+        if (m_ShowStats)
+        {
+            const char* modeName[] = { "Translate", "Rotate", "Scale" };
+            char buf[160];
+            snprintf(buf, sizeof(buf), "%.0f FPS | %zu prims | %s | %s", ImGui::GetIO().Framerate, m_Stage.GetPrimCount(),
+                modeName[m_GizmoMode], m_GizmoLocal ? "Local" : "World");
+            drawList->AddText(ImVec2(m_ViewportPos.x + 8.f, m_ViewportPos.y + 8.f), IM_COL32(200, 200, 200, 220), buf);
+        }
+        drawList->PopClipRect();
+    }
+
     void DrawStagePanel()
     {
         ImGui::Begin("Stage");
@@ -1488,9 +1594,7 @@ protected:
         ImGui::SameLine();
         if (ImGui::Button("Remove") && m_Selected != entt::null)
         {
-            m_Stage.GetRegistry().destroy(m_Selected);
-            m_Selected = entt::null;
-            Log("Removed prim");
+            RequestConfirm("remove", {});
         }
         ImGui::SameLine();
         if (ImGui::Button("Refresh"))
@@ -1655,9 +1759,25 @@ protected:
         else if (name == "Transform")
         {
             auto& a = prim.GetAttribute<ecs::TransformAttribute>();
+            const ecs::TransformAttribute before = a;
+            bool edited = false;
             ImGui::DragFloat3("Translation", &a.translation.x, 0.05f);
-            ImGui::DragFloat4("Rotation", &a.rotation.x, 0.01f);
+            edited |= ImGui::IsItemDeactivatedAfterEdit();
+            dm::float3 euler = QuatToEulerDeg(a.rotation);
+            if (ImGui::DragFloat3("Rotation (deg)", &euler.x, 1.f))
+            {
+                a.rotation = EulerDegToQuat(euler);
+                edited = true;
+            }
+            edited |= ImGui::IsItemDeactivatedAfterEdit();
             ImGui::DragFloat3("Scaling", &a.scaling.x, 0.05f);
+            edited |= ImGui::IsItemDeactivatedAfterEdit();
+            if (edited)
+            {
+                m_UndoStack.push_back({ prim.GetEntity(), before, a });
+                m_RedoStack.clear();
+                m_Dirty = true;
+            }
         }
         else if (name == "Camera")
         {
@@ -1715,13 +1835,27 @@ protected:
     void DrawContentPanel()
     {
         ImGui::Begin("Content");
+        ImGui::PushItemWidth(-1);
+        ImGui::InputTextWithHint("##filter", "Filter...", m_ContentFilter, sizeof(m_ContentFilter));
+        ImGui::PopItemWidth();
+        const std::string filter = m_ContentFilter;
+        auto matches = [&](const std::filesystem::path& p)
+        {
+            return filter.empty() || p.filename().generic_string().find(filter) != std::string::npos;
+        };
+        auto clicked = [&]()
+        {
+            return ImGui::IsItemClicked() || (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left));
+        };
         if (ImGui::CollapsingHeader("Archetypes", ImGuiTreeNodeFlags_DefaultOpen))
         {
             if (m_Archtypes.empty())
                 ImGui::TextDisabled("No archetypes found.");
             for (const auto& path : m_Archtypes)
             {
-                if (ImGui::Selectable(path.filename().generic_string().c_str()))
+                if (!matches(path))
+                    continue;
+                if (ImGui::Selectable(path.filename().generic_string().c_str()) && clicked())
                 {
                     ecs::Archtype archtype;
                     if (archtype.Load(path))
@@ -1743,6 +1877,8 @@ protected:
                 ImGui::TextDisabled("No models found.");
             for (const auto& path : m_Models)
             {
+                if (!matches(path))
+                    continue;
                 if (ImGui::Selectable(path.filename().generic_string().c_str()))
                 {
                     ecs::Prim prim;
@@ -1814,7 +1950,7 @@ protected:
         }
         else if (cmd == "load")
         {
-            if (!arg.empty()) LoadStage(arg);
+            if (!arg.empty()) RestartWithStage(arg);
         }
         else if (cmd == "save")
         {
@@ -1880,8 +2016,31 @@ protected:
         const ImVec2 inputMax = ImGui::GetItemRectMax();
         if (enter && m_ConsoleInput[0])
         {
+            m_ConsoleHistory.push_back(m_ConsoleInput);
+            m_HistoryPos = 0;
             ExecuteCommand(m_ConsoleInput);
             m_ConsoleInput[0] = 0;
+        }
+        if (ImGui::IsItemActive() && !m_ConsoleHistory.empty())
+        {
+            if (ImGui::IsKeyPressed(ImGuiKey_UpArrow))
+            {
+                m_HistoryPos = std::min(m_HistoryPos + 1, m_ConsoleHistory.size());
+                snprintf(m_ConsoleInput, sizeof(m_ConsoleInput), "%s", m_ConsoleHistory[m_ConsoleHistory.size() - m_HistoryPos].c_str());
+            }
+            else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow))
+            {
+                if (m_HistoryPos > 1)
+                {
+                    m_HistoryPos--;
+                    snprintf(m_ConsoleInput, sizeof(m_ConsoleInput), "%s", m_ConsoleHistory[m_ConsoleHistory.size() - m_HistoryPos].c_str());
+                }
+                else
+                {
+                    m_HistoryPos = 0;
+                    m_ConsoleInput[0] = 0;
+                }
+            }
         }
 
         if (ImGui::IsItemActive() && m_ConsoleInput[0])
@@ -1918,6 +2077,7 @@ private:
     bool m_ShowSaveDialog = false;
     entt::entity m_Selected = entt::null;
     std::unordered_map<entt::entity, std::string> m_AddedObjects;
+    std::unordered_map<std::string, ecs::TransformAttribute> m_LastSynced;
     std::unordered_map<entt::entity, ecs::TransformAttribute> m_PrePlayTransforms;
     std::vector<TransformChange> m_UndoStack;
     std::vector<TransformChange> m_RedoStack;
@@ -1936,6 +2096,15 @@ private:
     dm::float3 m_PrevCamTarget = dm::float3(0.f);
     int m_GizmoHover = 0;
     int m_GizmoActive = 0;
+    int m_GizmoMode = 0;
+    bool m_GizmoLocal = false;
+    bool m_ShowStats = true;
+    char m_ContentFilter[128] = {};
+    std::vector<std::string> m_ConsoleHistory;
+    size_t m_HistoryPos = 0;
+    bool m_Dirty = false;
+    std::string m_ConfirmAction;
+    std::filesystem::path m_ConfirmPath;
     ImVec2 m_DragStartMouse = ImVec2(0.f, 0.f);
     ecs::TransformAttribute m_DragStartTransform;
     entt::entity m_DragEntity = entt::null;
@@ -1955,19 +2124,6 @@ private:
     ImVec2 m_ViewportPos = ImVec2(0, 0);
     bool m_ViewportHovered = false;
     bool m_ViewportFocused = false;
-    int m_ViewportWidth = 0;
-    int m_ViewportHeight = 0;
-
-    nvrhi::ShaderHandle m_VertexShader;
-    nvrhi::ShaderHandle m_PixelShader;
-    nvrhi::InputLayoutHandle m_InputLayout;
-    nvrhi::BindingLayoutHandle m_BindingLayout;
-    nvrhi::BindingSetHandle m_BindingSets[c_MaxDraws];
-    nvrhi::BufferHandle m_ConstantBuffer;
-    nvrhi::BufferHandle m_VertexBuffer;
-    nvrhi::BufferHandle m_IndexBuffer;
-    nvrhi::GraphicsPipelineHandle m_Pipeline;
-    nvrhi::CommandListHandle m_CommandList;
 };
 
 #ifdef WIN32
