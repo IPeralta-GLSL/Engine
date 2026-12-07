@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -158,6 +159,16 @@ public:
         crashlog::Install();
         crashlog::Crumb("editor Init");
         m_RootDir = app::GetDirectoryWithExecutable().parent_path();
+        m_WorkspaceRoot = m_RootDir.parent_path().parent_path() / "ThresholdProjects";
+        std::error_code wsEc;
+        std::filesystem::create_directories(m_WorkspaceRoot, wsEc);
+        LoadRecent();
+        if (const char* proj = getenv("THRESHOLD_PROJECT"))
+        {
+            const std::filesystem::path p(proj);
+            if (std::filesystem::exists(p / "project.json"))
+                ActivateProject(p);
+        }
         m_StageFile = std::filesystem::path();
         m_BrowseDir = StagesDir();
         m_ProjectBrowseDir = m_RootDir / "projects";
@@ -884,12 +895,49 @@ protected:
         std::ofstream out(root / "project.json");
         out << "{\n  \"name\": \"" << name << "\"\n}\n";
         out.close();
+        const std::string gitCmd = "git init \"" + root.generic_string() + "\"";
+        std::system(gitCmd.c_str());
+        ActivateProject(root);
+    }
+
+    void LoadRecent()
+    {
+        m_RecentProjects.clear();
+        std::ifstream in(m_WorkspaceRoot / ".threshold_recent");
+        std::string line;
+        while (std::getline(in, line))
+            if (!line.empty())
+                m_RecentProjects.push_back(line);
+    }
+
+    void SaveRecent()
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(m_WorkspaceRoot, ec);
+        std::ofstream out(m_WorkspaceRoot / ".threshold_recent");
+        for (const auto& p : m_RecentProjects)
+            out << p.generic_string() << "\n";
+    }
+
+    void AddRecent(const std::filesystem::path& p)
+    {
+        m_RecentProjects.erase(std::remove(m_RecentProjects.begin(), m_RecentProjects.end(), p), m_RecentProjects.end());
+        m_RecentProjects.insert(m_RecentProjects.begin(), p);
+        if (m_RecentProjects.size() > 8)
+            m_RecentProjects.resize(8);
+        SaveRecent();
+    }
+
+    void ActivateProject(const std::filesystem::path& root)
+    {
         m_ProjectRoot = root;
-        m_ProjectName = name;
+        m_ProjectName = root.filename().generic_string();
         m_BrowseDir = StagesDir();
         m_Scripts.SetSearchDir(ScriptsDir().generic_string());
+        AddRecent(root);
         RefreshContent();
-        Log("Project: " + name);
+        m_LauncherActive = false;
+        Log("Project: " + m_ProjectName);
     }
 
     void DrawProjectDialogs()
@@ -911,7 +959,7 @@ protected:
             ImGui::InputText("Name", m_NewProjectName, sizeof(m_NewProjectName));
             if (ImGui::Button("Create", ImVec2(120, 0)) && m_NewProjectName[0])
             {
-                CreateProject(m_RootDir / "projects" / m_NewProjectName, m_NewProjectName);
+                CreateProject(m_WorkspaceRoot / m_NewProjectName, m_NewProjectName);
                 m_NewProjectName[0] = 0;
                 ImGui::CloseCurrentPopup();
             }
@@ -940,12 +988,7 @@ protected:
                 {
                     if (isProject)
                     {
-                        m_ProjectRoot = entry.path();
-                        m_ProjectName = entry.path().filename().generic_string();
-                        m_BrowseDir = StagesDir();
-                        m_Scripts.SetSearchDir(ScriptsDir().generic_string());
-                        RefreshContent();
-                        Log("Project: " + m_ProjectName);
+                        ActivateProject(entry.path());
                         ImGui::CloseCurrentPopup();
                     }
                     else
@@ -1082,7 +1125,7 @@ protected:
             if (ImGui::MenuItem("Open Project..."))
             {
                 m_ShowOpenProjectDialog = true;
-                m_ProjectBrowseDir = m_RootDir / "projects";
+                m_ProjectBrowseDir = m_WorkspaceRoot;
             }
             if (ImGui::MenuItem("Close Project", nullptr, false, !m_ProjectRoot.empty()))
             {
@@ -2279,6 +2322,9 @@ private:
     engine::ScriptSystem m_Scripts;
     std::filesystem::path m_ProjectRoot;
     std::string m_ProjectName;
+    std::filesystem::path m_WorkspaceRoot;
+    bool m_LauncherActive = false;
+    std::vector<std::filesystem::path> m_RecentProjects;
     bool m_ShowNewProjectDialog = false;
     bool m_ShowOpenProjectDialog = false;
     char m_NewProjectName[128] = {};
