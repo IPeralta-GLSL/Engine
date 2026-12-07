@@ -2369,6 +2369,15 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 int main(int __argc, const char** __argv)
 #endif
 {
+    if (!getenv("THRESHOLD_LAUNCHED"))
+    {
+        const std::string pm = (app::GetDirectoryWithExecutable() / "project_manager").generic_string();
+#ifndef _WIN32
+        execl(pm.c_str(), pm.c_str(), nullptr);
+#else
+        _execl(pm.c_str(), pm.c_str(), nullptr);
+#endif
+    }
     nvrhi::GraphicsAPI api = app::GetGraphicsAPIFromCommandLine(__argc, __argv);
     app::DeviceManager* deviceManager = app::DeviceManager::Create(api);
 

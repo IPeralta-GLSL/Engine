@@ -56,16 +56,84 @@ static void SaveRecent(const fs::path& ws, const std::vector<fs::path>& recent)
         out << p.generic_string() << "\n";
 }
 
+static void ApplyTheme()
+{
+    ImGuiStyle& style = ImGui::GetStyle();
+    style.WindowRounding = 4.f;
+    style.FrameRounding = 3.f;
+    style.GrabRounding = 2.f;
+    style.TabRounding = 3.f;
+    style.ScrollbarRounding = 3.f;
+    style.WindowBorderSize = 1.f;
+    style.FrameBorderSize = 0.f;
+
+    const ImVec4 bg = ImVec4(0.086f, 0.090f, 0.098f, 1.f);
+    const ImVec4 bgLight = ImVec4(0.130f, 0.137f, 0.148f, 1.f);
+    const ImVec4 frame = ImVec4(0.160f, 0.170f, 0.182f, 1.f);
+    const ImVec4 green = ImVec4(0.260f, 0.720f, 0.350f, 1.f);
+    const ImVec4 greenDim = ImVec4(0.160f, 0.400f, 0.220f, 1.f);
+    const ImVec4 greenHover = ImVec4(0.300f, 0.800f, 0.400f, 1.f);
+
+    ImVec4* colors = style.Colors;
+    colors[ImGuiCol_Text] = ImVec4(0.92f, 0.93f, 0.94f, 1.f);
+    colors[ImGuiCol_TextDisabled] = ImVec4(0.50f, 0.52f, 0.54f, 1.f);
+    colors[ImGuiCol_WindowBg] = bg;
+    colors[ImGuiCol_ChildBg] = bg;
+    colors[ImGuiCol_PopupBg] = bgLight;
+    colors[ImGuiCol_Border] = ImVec4(0.22f, 0.24f, 0.26f, 1.f);
+    colors[ImGuiCol_FrameBg] = frame;
+    colors[ImGuiCol_FrameBgHovered] = ImVec4(0.22f, 0.24f, 0.26f, 1.f);
+    colors[ImGuiCol_FrameBgActive] = ImVec4(0.26f, 0.29f, 0.31f, 1.f);
+    colors[ImGuiCol_TitleBg] = ImVec4(0.07f, 0.075f, 0.08f, 1.f);
+    colors[ImGuiCol_TitleBgActive] = greenDim;
+    colors[ImGuiCol_TitleBgCollapsed] = bg;
+    colors[ImGuiCol_MenuBarBg] = bg;
+    colors[ImGuiCol_ScrollbarBg] = bg;
+    colors[ImGuiCol_ScrollbarGrab] = frame;
+    colors[ImGuiCol_ScrollbarGrabHovered] = greenDim;
+    colors[ImGuiCol_ScrollbarGrabActive] = green;
+    colors[ImGuiCol_CheckMark] = green;
+    colors[ImGuiCol_SliderGrab] = greenDim;
+    colors[ImGuiCol_SliderGrabActive] = green;
+    colors[ImGuiCol_Button] = greenDim;
+    colors[ImGuiCol_ButtonHovered] = green;
+    colors[ImGuiCol_ButtonActive] = greenHover;
+    colors[ImGuiCol_Header] = greenDim;
+    colors[ImGuiCol_HeaderHovered] = green;
+    colors[ImGuiCol_HeaderActive] = greenHover;
+    colors[ImGuiCol_Separator] = ImVec4(0.22f, 0.24f, 0.26f, 1.f);
+    colors[ImGuiCol_SeparatorHovered] = green;
+    colors[ImGuiCol_SeparatorActive] = green;
+    colors[ImGuiCol_ResizeGrip] = greenDim;
+    colors[ImGuiCol_ResizeGripHovered] = green;
+    colors[ImGuiCol_ResizeGripActive] = greenHover;
+    colors[ImGuiCol_Tab] = greenDim;
+    colors[ImGuiCol_TabHovered] = green;
+    colors[ImGuiCol_TabSelected] = green;
+    colors[ImGuiCol_TabSelectedOverline] = greenHover;
+    colors[ImGuiCol_TabDimmed] = bg;
+    colors[ImGuiCol_TabDimmedSelected] = greenDim;
+    colors[ImGuiCol_DockingPreview] = green;
+    colors[ImGuiCol_DockingEmptyBg] = bg;
+    colors[ImGuiCol_PlotLines] = green;
+    colors[ImGuiCol_PlotHistogram] = green;
+    colors[ImGuiCol_TextSelectedBg] = ImVec4(green.x, green.y, green.z, 0.35f);
+    colors[ImGuiCol_DragDropTarget] = green;
+    colors[ImGuiCol_NavHighlight] = green;
+}
+
 static void LaunchEditor(const fs::path& project)
 {
     const std::string exe = (ExeDir() / "editor").generic_string();
 #ifndef _WIN32
+    setenv("THRESHOLD_LAUNCHED", "1", 1);
     if (!project.empty())
         setenv("THRESHOLD_PROJECT", project.generic_string().c_str(), 1);
     else
         unsetenv("THRESHOLD_PROJECT");
     execl(exe.c_str(), exe.c_str(), nullptr);
 #else
+    _putenv_s("THRESHOLD_LAUNCHED", "1");
     if (!project.empty())
         _putenv_s("THRESHOLD_PROJECT", project.generic_string().c_str());
     else
@@ -110,7 +178,7 @@ int main()
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
-    ImGui::StyleColorsDark();
+    ApplyTheme();
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init("#version 150");
 
