@@ -119,6 +119,22 @@ int main(int argc, char** argv)
     ed::Config config;
     config.SettingsFile = nullptr;
     ed::EditorContext* ctx = ed::CreateEditor(&config);
+    ed::Style& st = ed::GetStyle();
+    st.PinRadius = 6.f;
+    st.PinCorners = 4.f;
+    st.NodeRounding = 4.f;
+    st.Colors[ed::StyleColor_Bg] = ImVec4(0.086f, 0.090f, 0.098f, 1.f);
+    st.Colors[ed::StyleColor_Grid] = ImVec4(0.16f, 0.17f, 0.18f, 0.35f);
+    st.Colors[ed::StyleColor_NodeBg] = ImVec4(0.130f, 0.137f, 0.148f, 1.f);
+    st.Colors[ed::StyleColor_NodeBorder] = ImVec4(0.22f, 0.24f, 0.26f, 1.f);
+    st.Colors[ed::StyleColor_SelNodeBorder] = ImVec4(0.260f, 0.720f, 0.350f, 1.f);
+    st.Colors[ed::StyleColor_HovNodeBorder] = ImVec4(0.300f, 0.800f, 0.400f, 1.f);
+    st.Colors[ed::StyleColor_PinRect] = ImVec4(0.160f, 0.400f, 0.220f, 1.f);
+    st.Colors[ed::StyleColor_PinRectBorder] = ImVec4(0.260f, 0.720f, 0.350f, 1.f);
+    st.Colors[ed::StyleColor_HovLinkBorder] = ImVec4(0.300f, 0.800f, 0.400f, 1.f);
+    st.Colors[ed::StyleColor_SelLinkBorder] = ImVec4(0.260f, 0.720f, 0.350f, 1.f);
+    st.Colors[ed::StyleColor_Flow] = ImVec4(0.260f, 0.720f, 0.350f, 1.f);
+    st.Colors[ed::StyleColor_FlowMarker] = ImVec4(0.300f, 0.800f, 0.400f, 1.f);
     ed::SetCurrentEditor(ctx);
     for (const auto& n : graph.nodes)
         ed::SetNodePosition(ed::NodeId(n.id), ImVec2(n.x, n.y));
@@ -139,15 +155,17 @@ int main(int argc, char** argv)
         if (ImGui::Button("Save"))
             SaveToFile(graph, path);
         ImGui::SameLine();
-        if (ImGui::Button("Add Texture")) AddNode(graph, MatNodeType::Texture, 100, 100);
-        ImGui::SameLine();
-        if (ImGui::Button("Add Color")) AddNode(graph, MatNodeType::Color, 100, 200);
-        ImGui::SameLine();
-        if (ImGui::Button("Add Float")) AddNode(graph, MatNodeType::Float, 100, 300);
-        ImGui::SameLine();
-        if (ImGui::Button("Add Math")) AddNode(graph, MatNodeType::Math, 100, 400);
-        ImGui::SameLine();
-        if (ImGui::Button("Add Output")) AddNode(graph, MatNodeType::Output, 400, 100);
+        if (ImGui::Button("Add Node"))
+            ImGui::OpenPopup("AddNodeMenu");
+        if (ImGui::BeginPopup("AddNodeMenu"))
+        {
+            if (ImGui::MenuItem("Texture")) AddNode(graph, MatNodeType::Texture, 100, 100);
+            if (ImGui::MenuItem("Color")) AddNode(graph, MatNodeType::Color, 100, 200);
+            if (ImGui::MenuItem("Float")) AddNode(graph, MatNodeType::Float, 100, 300);
+            if (ImGui::MenuItem("Math")) AddNode(graph, MatNodeType::Math, 100, 400);
+            if (ImGui::MenuItem("Output")) AddNode(graph, MatNodeType::Output, 400, 100);
+            ImGui::EndPopup();
+        }
         ImGui::Separator();
 
         ed::Begin("NodeCanvas");
@@ -209,6 +227,26 @@ int main(int argc, char** argv)
                     ed::BeginPin(InPin(n.id, i), ed::PinKind::Input);
                     ImGui::Text("%s", ins[i]);
                     ed::EndPin();
+                    bool connected = false;
+                    for (const auto& l : graph.links)
+                        if (l.toNode == n.id && l.toPin == i)
+                            connected = true;
+                    if (!connected)
+                    {
+                        ImGui::SameLine();
+                        ImGui::PushItemWidth(90);
+                        if (i == 0)
+                            ImGui::ColorEdit3("##db", &n.defBaseColor.x, ImGuiColorEditFlags_NoInputs);
+                        else if (i == 1)
+                            ImGui::DragFloat("##dr", &n.defRoughness, 0.01f, 0.f, 1.f, "%.2f");
+                        else if (i == 2)
+                            ImGui::DragFloat("##dm", &n.defMetalness, 0.01f, 0.f, 1.f, "%.2f");
+                        else if (i == 4)
+                            ImGui::ColorEdit3("##de", &n.defEmissive.x, ImGuiColorEditFlags_NoInputs);
+                        else
+                            ImGui::TextDisabled("(texture)");
+                        ImGui::PopItemWidth();
+                    }
                 }
             }
             ed::EndNode();
@@ -217,7 +255,7 @@ int main(int argc, char** argv)
             n.y = pos.y;
         }
         for (const auto& l : graph.links)
-            ed::Link(ed::LinkId(l.id), OutPin(l.fromNode, l.fromPin), InPin(l.toNode, l.toPin));
+            ed::Link(ed::LinkId(l.id), OutPin(l.fromNode, l.fromPin), InPin(l.toNode, l.toPin), ImVec4(0.260f, 0.720f, 0.350f, 1.f), 2.f);
 
         ed::PinId startId = 0, endId = 0;
         if (ed::QueryNewLink(&startId, &endId))
@@ -259,10 +297,21 @@ int main(int argc, char** argv)
 
         const MatPBR p = EvaluatePBR(graph);
         ImGui::Separator();
-        ImGui::ColorButton("##preview", ImVec4(p.baseColor.color.x, p.baseColor.color.y, p.baseColor.color.z, 1.f),
-            ImGuiColorEditFlags_NoTooltip, ImVec2(32, 32));
-        ImGui::SameLine();
-        ImGui::Text("rough %.2f  metal %.2f  %s", p.roughness, p.metalness, p.baseColor.tex ? p.baseColor.texture.c_str() : "(constant)");
+        {
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            const ImVec2 cur = ImGui::GetCursorScreenPos();
+            const ImVec2 c(cur.x + 28.f, cur.y + 28.f);
+            const float r = 24.f;
+            const ImVec4 base(p.baseColor.color.x, p.baseColor.color.y, p.baseColor.color.z, 1.f);
+            dl->AddCircleFilled(c, r, ImGui::ColorConvertFloat4ToU32(base), 48);
+            const float hl = (1.f - p.roughness) * 0.7f;
+            const ImVec4 hi(base.x + (1.f - base.x) * hl, base.y + (1.f - base.y) * hl, base.z + (1.f - base.z) * hl, 0.85f);
+            dl->AddCircleFilled(ImVec2(c.x - r * 0.35f, c.y - r * 0.35f), r * 0.45f, ImGui::ColorConvertFloat4ToU32(hi), 32);
+            dl->AddCircle(c, r + 2.f, IM_COL32(60, 255, 120, 255), 48, 2.f);
+            ImGui::Dummy(ImVec2(56, 56));
+            ImGui::SameLine();
+            ImGui::Text("rough %.2f  metal %.2f  %s", p.roughness, p.metalness, p.baseColor.tex ? p.baseColor.texture.c_str() : "(constant)");
+        }
         ImGui::End();
 
         ImGui::Render();

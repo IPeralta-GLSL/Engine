@@ -27,6 +27,10 @@ namespace donut::engine
         dm::float4 color = dm::float4(1.f, 1.f, 1.f, 1.f);
         float value = 0.5f;
         int op = 0;
+        dm::float4 defBaseColor = dm::float4(1.f, 1.f, 1.f, 1.f);
+        float defRoughness = 0.5f;
+        float defMetalness = 0.f;
+        dm::float4 defEmissive = dm::float4(0.f, 0.f, 0.f, 1.f);
     };
 
     struct MatLink
@@ -127,6 +131,10 @@ namespace donut::engine
         {
             if (n.type != MatNodeType::Output)
                 continue;
+            p.baseColor.color = n.defBaseColor;
+            p.roughness = n.defRoughness;
+            p.metalness = n.defMetalness;
+            p.emissive.color = n.defEmissive;
             for (const auto& l : g.links)
             {
                 if (l.toNode != n.id)
@@ -161,6 +169,14 @@ namespace donut::engine
             j["color"] = c;
             j["value"] = n.value;
             j["op"] = n.op;
+            Json::Value dc(Json::arrayValue);
+            dc.append(n.defBaseColor.x); dc.append(n.defBaseColor.y); dc.append(n.defBaseColor.z); dc.append(n.defBaseColor.w);
+            j["defBaseColor"] = dc;
+            j["defRoughness"] = n.defRoughness;
+            j["defMetalness"] = n.defMetalness;
+            Json::Value de(Json::arrayValue);
+            de.append(n.defEmissive.x); de.append(n.defEmissive.y); de.append(n.defEmissive.z); de.append(n.defEmissive.w);
+            j["defEmissive"] = de;
             nodes.append(j);
         }
         root["nodes"] = nodes;
@@ -198,6 +214,14 @@ namespace donut::engine
                 n.color = dm::float4(c[0].asFloat(), c[1].asFloat(), c[2].asFloat(), c[3].asFloat());
             n.value = j.get("value", 0.5f).asFloat();
             n.op = j.get("op", 0).asInt();
+            const Json::Value& dc = j["defBaseColor"];
+            if (dc.isArray() && dc.size() >= 4)
+                n.defBaseColor = dm::float4(dc[0].asFloat(), dc[1].asFloat(), dc[2].asFloat(), dc[3].asFloat());
+            n.defRoughness = j.get("defRoughness", 0.5f).asFloat();
+            n.defMetalness = j.get("defMetalness", 0.f).asFloat();
+            const Json::Value& de = j["defEmissive"];
+            if (de.isArray() && de.size() >= 4)
+                n.defEmissive = dm::float4(de[0].asFloat(), de[1].asFloat(), de[2].asFloat(), de[3].asFloat());
             g.nodes.push_back(n);
             g.nextId = std::max(g.nextId, n.id + 1);
         }
