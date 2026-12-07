@@ -1,0 +1,286 @@
+#include <imgui.h>
+#include <backends/imgui_impl_glfw.h>
+#include <backends/imgui_impl_opengl3.h>
+#include <backends/imgui_impl_opengl3_loader.h>
+#include <GLFW/glfw3.h>
+#include <imgui_node_editor.h>
+
+#include <donut/engine/MaterialGraph.h>
+
+#include <cstdio>
+#include <fstream>
+#include <sstream>
+#include <string>
+
+#ifndef _WIN32
+#include <unistd.h>
+#else
+#include <windows.h>
+#endif
+
+namespace ed = ax::NodeEditor;
+using namespace donut;
+using namespace donut::engine;
+
+static ed::PinId OutPin(int node, int pin) { return ed::PinId(node * 100 + pin); }
+static ed::PinId InPin(int node, int pin) { return ed::PinId(node * 100 + pin + 50); }
+
+static void ApplyTheme()
+{
+    ImGuiStyle& style = ImGui::GetStyle();
+    style.WindowRounding = 4.f;
+    style.FrameRounding = 3.f;
+    const ImVec4 bg = ImVec4(0.086f, 0.090f, 0.098f, 1.f);
+    const ImVec4 green = ImVec4(0.260f, 0.720f, 0.350f, 1.f);
+    const ImVec4 greenDim = ImVec4(0.160f, 0.400f, 0.220f, 1.f);
+    ImVec4* c = style.Colors;
+    c[ImGuiCol_Text] = ImVec4(0.92f, 0.93f, 0.94f, 1.f);
+    c[ImGuiCol_TextDisabled] = ImVec4(0.50f, 0.52f, 0.54f, 1.f);
+    c[ImGuiCol_WindowBg] = bg;
+    c[ImGuiCol_ChildBg] = bg;
+    c[ImGuiCol_PopupBg] = ImVec4(0.130f, 0.137f, 0.148f, 1.f);
+    c[ImGuiCol_Border] = ImVec4(0.22f, 0.24f, 0.26f, 1.f);
+    c[ImGuiCol_FrameBg] = ImVec4(0.160f, 0.170f, 0.182f, 1.f);
+    c[ImGuiCol_Button] = greenDim;
+    c[ImGuiCol_ButtonHovered] = green;
+    c[ImGuiCol_ButtonActive] = ImVec4(0.300f, 0.800f, 0.400f, 1.f);
+    c[ImGuiCol_Header] = greenDim;
+    c[ImGuiCol_HeaderHovered] = green;
+    c[ImGuiCol_TitleBgActive] = greenDim;
+    c[ImGuiCol_CheckMark] = green;
+    c[ImGuiCol_SliderGrab] = greenDim;
+    c[ImGuiCol_SliderGrabActive] = green;
+}
+
+static int AddNode(MaterialGraph& g, MatNodeType type, float x, float y)
+{
+    MatNode n;
+    n.id = g.nextId++;
+    n.type = type;
+    n.x = x;
+    n.y = y;
+    if (type == MatNodeType::Output)
+        n.color = dm::float4(1.f);
+    g.nodes.push_back(n);
+    return n.id;
+}
+
+static void SaveToFile(const MaterialGraph& g, const std::string& path)
+{
+    std::ofstream out(path);
+    Json::StreamWriterBuilder writer;
+    out << Json::writeString(writer, SaveGraph(g));
+    out.close();
+}
+
+int main(int argc, char** argv)
+{
+    const std::string path = argc > 1 ? argv[1] : "material.material";
+    MaterialGraph graph;
+    {
+        std::ifstream in(path);
+        if (in.good())
+        {
+            std::stringstream ss;
+            ss << in.rdbuf();
+            const std::string text = ss.str();
+            Json::Value root;
+            Json::CharReaderBuilder builder;
+            std::string errs;
+            std::istringstream iss(text);
+            if (Json::parseFromStream(builder, iss, &root, &errs) && root.isObject())
+                graph = LoadGraph(root);
+        }
+    }
+    if (graph.nodes.empty())
+        AddNode(graph, MatNodeType::Output, 400, 100);
+
+    if (!glfwInit())
+        return 1;
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 2);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    GLFWwindow* window = glfwCreateWindow(1100, 700, ("Material Editor - " + graph.name).c_str(), nullptr, nullptr);
+    if (!window)
+    {
+        glfwTerminate();
+        return 1;
+    }
+    glfwMakeContextCurrent(window);
+    glfwSwapInterval(1);
+
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    ApplyTheme();
+    ImGui_ImplGlfw_InitForOpenGL(window, true);
+    ImGui_ImplOpenGL3_Init("#version 150");
+
+    ed::Config config;
+    config.SettingsFile = nullptr;
+    ed::EditorContext* ctx = ed::CreateEditor(&config);
+    ed::SetCurrentEditor(ctx);
+    for (const auto& n : graph.nodes)
+        ed::SetNodePosition(ed::NodeId(n.id), ImVec2(n.x, n.y));
+
+    while (!glfwWindowShouldClose(window))
+    {
+        glfwPollEvents();
+        ImGui_ImplOpenGL3_NewFrame();
+        ImGui_ImplGlfw_NewFrame();
+        ImGui::NewFrame();
+
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
+        ImGui::Begin("Material Editor", nullptr,
+            ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoBringToFrontOnFocus);
+        ImGui::TextDisabled("%s", path.c_str());
+        ImGui::SameLine();
+        if (ImGui::Button("Save"))
+            SaveToFile(graph, path);
+        ImGui::SameLine();
+        if (ImGui::Button("Add Texture")) AddNode(graph, MatNodeType::Texture, 100, 100);
+        ImGui::SameLine();
+        if (ImGui::Button("Add Color")) AddNode(graph, MatNodeType::Color, 100, 200);
+        ImGui::SameLine();
+        if (ImGui::Button("Add Float")) AddNode(graph, MatNodeType::Float, 100, 300);
+        ImGui::SameLine();
+        if (ImGui::Button("Add Math")) AddNode(graph, MatNodeType::Math, 100, 400);
+        ImGui::SameLine();
+        if (ImGui::Button("Add Output")) AddNode(graph, MatNodeType::Output, 400, 100);
+        ImGui::Separator();
+
+        ed::Begin("NodeCanvas");
+        for (auto& n : graph.nodes)
+        {
+            ed::BeginNode(ed::NodeId(n.id));
+            const char* typeName[] = { "Texture", "Color", "Float", "Math", "Output" };
+            ImGui::Text("%s #%d", typeName[int(n.type)], n.id);
+            ImGui::Separator();
+            if (n.type == MatNodeType::Texture)
+            {
+                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
+                ImGui::Text("RGBA");
+                ed::EndPin();
+                char buf[512];
+                snprintf(buf, sizeof(buf), "%s", n.texture.c_str());
+                ImGui::PushItemWidth(160);
+                if (ImGui::InputText("##tex", buf, sizeof(buf)))
+                    n.texture = buf;
+                ImGui::PopItemWidth();
+            }
+            else if (n.type == MatNodeType::Color)
+            {
+                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
+                ImGui::Text("RGB");
+                ed::EndPin();
+                ImGui::ColorEdit4("##col", &n.color.x, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar);
+            }
+            else if (n.type == MatNodeType::Float)
+            {
+                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
+                ImGui::Text("Value");
+                ed::EndPin();
+                ImGui::PushItemWidth(120);
+                ImGui::DragFloat("##val", &n.value, 0.01f, 0.f, 1.f);
+                ImGui::PopItemWidth();
+            }
+            else if (n.type == MatNodeType::Math)
+            {
+                ed::BeginPin(InPin(n.id, 0), ed::PinKind::Input);
+                ImGui::Text("A");
+                ed::EndPin();
+                ed::BeginPin(InPin(n.id, 1), ed::PinKind::Input);
+                ImGui::Text("B");
+                ed::EndPin();
+                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
+                ImGui::Text("Out");
+                ed::EndPin();
+                const char* ops[] = { "Add", "Multiply", "Lerp", "Power" };
+                ImGui::PushItemWidth(110);
+                ImGui::Combo("##op", &n.op, ops, 4);
+                ImGui::PopItemWidth();
+            }
+            else if (n.type == MatNodeType::Output)
+            {
+                const char* ins[] = { "BaseColor", "Roughness", "Metalness", "Normal", "Emissive" };
+                for (int i = 0; i < 5; i++)
+                {
+                    ed::BeginPin(InPin(n.id, i), ed::PinKind::Input);
+                    ImGui::Text("%s", ins[i]);
+                    ed::EndPin();
+                }
+            }
+            ed::EndNode();
+            const ImVec2 pos = ed::GetNodePosition(ed::NodeId(n.id));
+            n.x = pos.x;
+            n.y = pos.y;
+        }
+        for (const auto& l : graph.links)
+            ed::Link(ed::LinkId(l.id), OutPin(l.fromNode, l.fromPin), InPin(l.toNode, l.toPin));
+
+        ed::PinId startId = 0, endId = 0;
+        if (ed::QueryNewLink(&startId, &endId))
+        {
+            const int s = int(startId.Get());
+            const int e = int(endId.Get());
+            if (s % 100 < 50 && e % 100 >= 50)
+            {
+                MatLink l;
+                l.id = graph.nextId++;
+                l.fromNode = s / 100;
+                l.fromPin = s % 100;
+                l.toNode = e / 100;
+                l.toPin = (e % 100) - 50;
+                graph.links.push_back(l);
+                ed::AcceptNewItem();
+            }
+            else
+                ed::RejectNewItem();
+        }
+        ed::LinkId deletedLink = 0;
+        if (ed::QueryDeletedLink(&deletedLink))
+        {
+            graph.links.erase(std::remove_if(graph.links.begin(), graph.links.end(),
+                [&](const MatLink& l) { return l.id == int(deletedLink.Get()); }), graph.links.end());
+            ed::AcceptNewItem();
+        }
+        ed::NodeId deletedNode = 0;
+        if (ed::QueryDeletedNode(&deletedNode))
+        {
+            const int id = int(deletedNode.Get());
+            graph.nodes.erase(std::remove_if(graph.nodes.begin(), graph.nodes.end(),
+                [&](const MatNode& n) { return n.id == id; }), graph.nodes.end());
+            graph.links.erase(std::remove_if(graph.links.begin(), graph.links.end(),
+                [&](const MatLink& l) { return l.fromNode == id || l.toNode == id; }), graph.links.end());
+            ed::AcceptNewItem();
+        }
+        ed::End();
+
+        const MatPBR p = EvaluatePBR(graph);
+        ImGui::Separator();
+        ImGui::ColorButton("##preview", ImVec4(p.baseColor.color.x, p.baseColor.color.y, p.baseColor.color.z, 1.f),
+            ImGuiColorEditFlags_NoTooltip, ImVec2(32, 32));
+        ImGui::SameLine();
+        ImGui::Text("rough %.2f  metal %.2f  %s", p.roughness, p.metalness, p.baseColor.tex ? p.baseColor.texture.c_str() : "(constant)");
+        ImGui::End();
+
+        ImGui::Render();
+        int w, h;
+        glfwGetFramebufferSize(window, &w, &h);
+        glViewport(0, 0, w, h);
+        glClearColor(0.086f, 0.090f, 0.098f, 1.f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        glfwSwapBuffers(window);
+    }
+
+    SaveToFile(graph, path);
+    ed::DestroyEditor(ctx);
+    ImGui_ImplOpenGL3_Shutdown();
+    ImGui_ImplGlfw_Shutdown();
+    ImGui::DestroyContext();
+    glfwDestroyWindow(window);
+    glfwTerminate();
+    return 0;
+}

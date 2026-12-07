@@ -566,6 +566,7 @@ public:
     {
         if (m_Playing)
             m_Scripts.Update(deltaT);
+        PollMaterialAssets();
         if (RtActive())
             m_Rt.Animate(deltaT);
         else
@@ -929,6 +930,49 @@ protected:
         RefreshContent();
         m_LauncherActive = false;
         Log("Project: " + m_ProjectName);
+    }
+
+    std::filesystem::path MaterialAssetPath(const std::string& model, const std::string& mat) const
+    {
+        const std::filesystem::path base = m_ProjectRoot.empty() ? m_RootDir : m_ProjectRoot;
+        return base / "assets" / "materials" / (model + "_" + mat + ".material");
+    }
+
+    void EditMaterial(const std::string& model, const std::string& mat)
+    {
+        const auto path = MaterialAssetPath(model, mat);
+        std::error_code ec;
+        std::filesystem::create_directories(path.parent_path(), ec);
+        const std::string exe = (app::GetDirectoryWithExecutable() / "material_editor").generic_string();
+        const std::string cmd = "\"" + exe + "\" \"" + path.generic_string() + "\" &";
+        std::system(cmd.c_str());
+        MaterialAssetRef ref;
+        ref.model = model;
+        ref.mat = mat;
+        ref.time = std::filesystem::last_write_time(path, ec);
+        m_MaterialAssets[path.generic_string()] = ref;
+    }
+
+    void PollMaterialAssets()
+    {
+        for (auto& [path, ref] : m_MaterialAssets)
+        {
+            std::error_code ec;
+            const auto now = std::filesystem::last_write_time(path, ec);
+            if (ec || now == ref.time)
+                continue;
+            ref.time = now;
+            std::ifstream in(path);
+            if (!in.good())
+                continue;
+            Json::Value root;
+            Json::CharReaderBuilder builder;
+            std::string errs;
+            if (!Json::parseFromStream(builder, in, &root, &errs))
+                continue;
+            m_Rt.ApplyMaterialGraph(ref.mat, donut::engine::LoadGraph(root));
+            Log("Applied material graph: " + ref.mat);
+        }
     }
 
     void SyncAddedObjects()
@@ -1945,6 +1989,9 @@ protected:
                         ImGui::SameLine();
                         ImGui::BeginGroup();
                         ImGui::Text("%s", m.name.empty() ? "(unnamed)" : m.name.c_str());
+                        ImGui::SameLine();
+                        if (ImGui::SmallButton("Edit"))
+                            EditMaterial(modelName, m.name);
                         ImGui::TextDisabled("rough %.2f  metal %.2f", m.roughness, m.metalness);
                         if (!m.slots.empty())
                         {
@@ -2240,6 +2287,8 @@ private:
     entt::entity m_Selected = entt::null;
     std::unordered_map<entt::entity, std::string> m_AddedObjects;
     std::unordered_map<std::string, ecs::TransformAttribute> m_LastSynced;
+    struct MaterialAssetRef { std::string model; std::string mat; std::filesystem::file_time_type time; };
+    std::unordered_map<std::string, MaterialAssetRef> m_MaterialAssets;
     std::unordered_map<entt::entity, ecs::TransformAttribute> m_PrePlayTransforms;
     std::vector<TransformChange> m_UndoStack;
     std::vector<TransformChange> m_RedoStack;

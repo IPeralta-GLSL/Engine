@@ -23,6 +23,7 @@
 #include <donut/app/ApplicationBase.h>
 #include <donut/app/Camera.h>
 #include <donut/engine/ShaderFactory.h>
+#include <donut/engine/MaterialGraph.h>
 #include <donut/engine/CommonRenderPasses.h>
 #include <donut/engine/TextureCache.h>
 #include <donut/engine/Scene.h>
@@ -1448,6 +1449,48 @@ public:
             }
         }
         return out;
+    }
+
+    void ApplyMaterialGraph(const std::string& materialName, const donut::engine::MaterialGraph& g)
+    {
+        if (!m_Scene)
+            return;
+        const donut::engine::MatPBR p = donut::engine::EvaluatePBR(g);
+        const std::filesystem::path rootDir = app::GetDirectoryWithExecutable().parent_path();
+        nvrhi::CommandListHandle cmd = GetDevice()->createCommandList();
+        cmd->open();
+        for (const auto& instance : m_Scene->GetSceneGraph()->GetMeshInstances())
+        {
+            for (const auto& geo : instance->GetMesh()->geometries)
+            {
+                const auto& mat = geo->material;
+                if (!mat || mat->name != materialName)
+                    continue;
+                mat->roughness = p.roughness;
+                mat->metalness = p.metalness;
+                if (p.baseColor.tex && !p.baseColor.texture.empty())
+                {
+                    mat->baseOrDiffuseTexture = m_TextureCache->LoadTextureFromFile(rootDir / p.baseColor.texture, true, m_CommonPasses.get(), cmd);
+                    mat->enableBaseOrDiffuseTexture = true;
+                }
+                else
+                {
+                    mat->baseOrDiffuseColor = dm::float3(p.baseColor.color.x, p.baseColor.color.y, p.baseColor.color.z);
+                    mat->baseOrDiffuseTexture = nullptr;
+                    mat->enableBaseOrDiffuseTexture = false;
+                }
+                if (p.normal.tex && !p.normal.texture.empty())
+                    mat->normalTexture = m_TextureCache->LoadTextureFromFile(rootDir / p.normal.texture, true, m_CommonPasses.get(), cmd);
+                if (p.emissive.tex && !p.emissive.texture.empty())
+                    mat->emissiveTexture = m_TextureCache->LoadTextureFromFile(rootDir / p.emissive.texture, true, m_CommonPasses.get(), cmd);
+                else
+                    mat->emissiveColor = dm::float3(p.emissive.color.x, p.emissive.color.y, p.emissive.color.z);
+                mat->dirty = true;
+            }
+        }
+        m_Scene->RefreshBuffers(cmd, GetFrameIndex());
+        cmd->close();
+        GetDevice()->executeCommandList(cmd);
     }
 
     void SetModelVisible(const std::string& name, bool visible)
