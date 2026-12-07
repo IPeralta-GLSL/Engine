@@ -1400,16 +1400,26 @@ public:
     std::vector<MaterialSummary> GetModelMaterials(const std::string& modelName) const
     {
         std::vector<MaterialSummary> out;
-        if (!m_Scene)
+        if (!m_Scene || !m_EcsStage)
+            return out;
+        const std::filesystem::path rootDir = app::GetDirectoryWithExecutable().parent_path();
+        bool matchesLoaded = false;
+        for (ecs::Prim prim : m_EcsStage->GetPrims())
+        {
+            if (prim.HasAttribute<ecs::NameAttribute>() && prim.GetAttribute<ecs::NameAttribute>().value == modelName &&
+                prim.HasAttribute<ecs::ModelAttribute>())
+            {
+                const std::filesystem::path p = rootDir / prim.GetAttribute<ecs::ModelAttribute>().path;
+                if (p.lexically_normal() == m_CurrentModelPath.lexically_normal())
+                    matchesLoaded = true;
+                break;
+            }
+        }
+        if (!matchesLoaded)
             return out;
         std::vector<const engine::Material*> seen;
         for (const auto& instance : m_Scene->GetSceneGraph()->GetMeshInstances())
         {
-            auto* top = instance->GetNode();
-            while (top->GetParent() && top->GetParent()->GetParent())
-                top = top->GetParent();
-            if (top->GetName() != modelName)
-                continue;
             for (const auto& geo : instance->GetMesh()->geometries)
             {
                 const engine::Material* mat = geo->material.get();
