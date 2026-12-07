@@ -52,6 +52,18 @@ if (DONUT_WITH_TINYEXR)
     target_compile_definitions(threshold_engine PUBLIC DONUT_WITH_TINYEXR)
 endif()
 
+option(DONUT_WITH_LUA "Enable Lua game-logic scripting" ON)
+if (DONUT_WITH_LUA)
+    find_package(Lua QUIET)
+    if (LUA_FOUND)
+        target_link_libraries(threshold_engine ${LUA_LIBRARIES})
+        target_include_directories(threshold_engine PRIVATE ${LUA_INCLUDE_DIR})
+        target_compile_definitions(threshold_engine PUBLIC DONUT_WITH_LUA=1)
+    else()
+        message(WARNING "Lua not found; scripting disabled")
+    endif()
+endif()
+
 set_target_properties(threshold_engine PROPERTIES FOLDER Donut)
 
 target_compile_definitions(threshold_engine PUBLIC DONUT_WITH_DX11=$<BOOL:${DONUT_WITH_DX11}>)

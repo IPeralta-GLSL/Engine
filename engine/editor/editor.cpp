@@ -7,6 +7,7 @@
 #include <donut/ecs/Stage.h>
 #include <donut/ecs/Attribute.h>
 #include <donut/engine/ShaderFactory.h>
+#include <donut/engine/ScriptSystem.h>
 #include <nvrhi/utils.h>
 
 #include <imgui.h>
@@ -158,7 +159,33 @@ public:
         crashlog::Crumb("editor Init");
         m_RootDir = app::GetDirectoryWithExecutable().parent_path();
         m_StageFile = std::filesystem::path();
-        m_BrowseDir = m_RootDir / "stages";
+        m_BrowseDir = StagesDir();
+        m_ProjectBrowseDir = m_RootDir / "projects";
+        m_Scripts.SetSearchDir(ScriptsDir().generic_string());
+        m_Scripts.SetHost({
+            [this](const std::string& msg) { Log("[lua] " + msg); },
+            [this](const std::string& name, float& x, float& y, float& z) -> bool {
+                for (ecs::Prim prim : m_Stage.GetPrims())
+                    if (prim.HasAttribute<ecs::NameAttribute>() && prim.GetAttribute<ecs::NameAttribute>().value == name &&
+                        prim.HasAttribute<ecs::TransformAttribute>())
+                    {
+                        const auto& t = prim.GetAttribute<ecs::TransformAttribute>();
+                        x = t.translation.x; y = t.translation.y; z = t.translation.z;
+                        return true;
+                    }
+                return false;
+            },
+            [this](const std::string& name, float x, float y, float z) {
+                for (ecs::Prim prim : m_Stage.GetPrims())
+                    if (prim.HasAttribute<ecs::NameAttribute>() && prim.GetAttribute<ecs::NameAttribute>().value == name &&
+                        prim.HasAttribute<ecs::TransformAttribute>())
+                    {
+                        prim.GetAttribute<ecs::TransformAttribute>().translation = dm::float3(x, y, z);
+                        return;
+                    }
+            },
+            [this](int type, float x, float y, float z) { SpawnPrimitive(type, dm::float3(x, y, z)); }
+        });
         RefreshContent();
 
         m_RtReady = m_Rt.Init(false, std::filesystem::path(), m_StageFile, false);
@@ -322,6 +349,7 @@ public:
                 }
             }
             m_Rt.SetCameraLookAt(m_PrevCamPos, m_PrevCamTarget);
+            m_Scripts.Clear();
             m_Playing = false;
             Log("Stopped");
             return;
@@ -353,6 +381,17 @@ public:
         }
         m_Rt.SetAnimationsEnabled(true);
         m_Rt.SetPhysicsEnabled(true);
+        m_Scripts.Clear();
+        m_Scripts.SetSearchDir(ScriptsDir().generic_string());
+        for (ecs::Prim prim : m_Stage.GetPrims())
+        {
+            if (prim.HasAttribute<ecs::ScriptAttribute>())
+            {
+                const auto& s = prim.GetAttribute<ecs::ScriptAttribute>();
+                if (!s.path.empty())
+                    m_Scripts.Load(uint32_t(prim.GetEntity()), s.path);
+            }
+        }
         m_Playing = true;
         Log("Playing in viewport");
     }
@@ -385,14 +424,14 @@ public:
         m_Archtypes.clear();
         m_Models.clear();
         std::error_code ec;
-        const std::filesystem::path archDir = m_RootDir / "archtypes";
+        const std::filesystem::path archDir = m_ProjectRoot.empty() ? m_RootDir / "archtypes" : m_ProjectRoot / "archtypes";
         if (std::filesystem::exists(archDir, ec))
         {
             for (const auto& entry : std::filesystem::directory_iterator(archDir, ec))
                 if (entry.is_regular_file() && entry.path().extension() == ".archtype")
                     m_Archtypes.push_back(entry.path());
         }
-        const std::filesystem::path mediaDir = m_RootDir / "media";
+        const std::filesystem::path mediaDir = AssetsDir();
         if (std::filesystem::exists(mediaDir, ec))
         {
             for (const auto& entry : std::filesystem::recursive_directory_iterator(mediaDir, ec))
@@ -508,6 +547,8 @@ public:
 
     void Animate(float deltaT) override
     {
+        if (m_Playing)
+            m_Scripts.Update(deltaT);
         if (RtActive())
             m_Rt.Animate(deltaT);
         else
@@ -680,6 +721,18 @@ protected:
         Log(std::string("Added ") + name);
     }
 
+    void SpawnPrimitive(int type, const dm::float3& pos)
+    {
+        if (!m_RtReady)
+            return;
+        const std::string objName = m_Rt.AddPrimitive(type, pos);
+        ecs::Prim prim = m_Stage.CreatePrim();
+        prim.AddAttribute<ecs::NameAttribute>().value = objName;
+        prim.AddAttribute<ecs::TransformAttribute>().translation = pos;
+        prim.AddAttribute<ecs::PrimitiveAttribute>().type = type;
+        m_AddedObjects[prim.GetEntity()] = objName;
+    }
+
     void AddLightToStage(bool directional)
     {
         if (!m_RtReady)
@@ -821,6 +874,91 @@ protected:
         }
     }
 
+    void CreateProject(const std::filesystem::path& root, const std::string& name)
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(root / "stages", ec);
+        std::filesystem::create_directories(root / "scripts", ec);
+        std::filesystem::create_directories(root / "assets", ec);
+        std::filesystem::create_directories(root / "archtypes", ec);
+        std::ofstream out(root / "project.json");
+        out << "{\n  \"name\": \"" << name << "\"\n}\n";
+        out.close();
+        m_ProjectRoot = root;
+        m_ProjectName = name;
+        m_BrowseDir = StagesDir();
+        m_Scripts.SetSearchDir(ScriptsDir().generic_string());
+        RefreshContent();
+        Log("Project: " + name);
+    }
+
+    void DrawProjectDialogs()
+    {
+        if (m_ShowNewProjectDialog)
+        {
+            ImGui::OpenPopup("New Project");
+            m_ShowNewProjectDialog = false;
+        }
+        if (m_ShowOpenProjectDialog)
+        {
+            ImGui::OpenPopup("Open Project");
+            m_ShowOpenProjectDialog = false;
+        }
+        const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+        ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        if (ImGui::BeginPopupModal("New Project", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+        {
+            ImGui::InputText("Name", m_NewProjectName, sizeof(m_NewProjectName));
+            if (ImGui::Button("Create", ImVec2(120, 0)) && m_NewProjectName[0])
+            {
+                CreateProject(m_RootDir / "projects" / m_NewProjectName, m_NewProjectName);
+                m_NewProjectName[0] = 0;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel", ImVec2(120, 0)))
+                ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        if (ImGui::BeginPopupModal("Open Project", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+        {
+            ImGui::TextDisabled("%s", m_ProjectBrowseDir.generic_string().c_str());
+            ImGui::Separator();
+            ImGui::BeginChild("ProjectList", ImVec2(420, 260), true);
+            if (m_ProjectBrowseDir.has_parent_path())
+                if (ImGui::Selectable(".."))
+                    m_ProjectBrowseDir = m_ProjectBrowseDir.parent_path();
+            std::error_code ec;
+            for (const auto& entry : std::filesystem::directory_iterator(m_ProjectBrowseDir, ec))
+            {
+                if (!entry.is_directory())
+                    continue;
+                const bool isProject = std::filesystem::exists(entry.path() / "project.json", ec);
+                const std::string label = (isProject ? "[proj] " : "[dir] ") + entry.path().filename().generic_string();
+                if (ImGui::Selectable(label.c_str()))
+                {
+                    if (isProject)
+                    {
+                        m_ProjectRoot = entry.path();
+                        m_ProjectName = entry.path().filename().generic_string();
+                        m_BrowseDir = StagesDir();
+                        m_Scripts.SetSearchDir(ScriptsDir().generic_string());
+                        RefreshContent();
+                        Log("Project: " + m_ProjectName);
+                        ImGui::CloseCurrentPopup();
+                    }
+                    else
+                        m_ProjectBrowseDir = entry.path();
+                }
+            }
+            ImGui::EndChild();
+            if (ImGui::Button("Cancel", ImVec2(120, 0)))
+                ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+    }
+
     void SyncAddedObjects()
     {
         if (!m_RtReady)
@@ -937,6 +1075,26 @@ protected:
                     Play();
                 ImGui::EndMenu();
             }
+        if (ImGui::BeginMenu(ICON_FA_FOLDER " Project"))
+        {
+            if (ImGui::MenuItem("New Project..."))
+                m_ShowNewProjectDialog = true;
+            if (ImGui::MenuItem("Open Project..."))
+            {
+                m_ShowOpenProjectDialog = true;
+                m_ProjectBrowseDir = m_RootDir / "projects";
+            }
+            if (ImGui::MenuItem("Close Project", nullptr, false, !m_ProjectRoot.empty()))
+            {
+                m_ProjectRoot.clear();
+                m_ProjectName.clear();
+                m_BrowseDir = StagesDir();
+                RefreshContent();
+            }
+            ImGui::Separator();
+            ImGui::TextDisabled("%s", m_ProjectRoot.empty() ? "no project" : m_ProjectName.c_str());
+            ImGui::EndMenu();
+        }
         if (ImGui::MenuItem(m_Playing ? (ICON_FA_STOP " Stop") : (ICON_FA_PLAY " Play")))
             Play();
         if (ImGui::BeginMenu(ICON_FA_PLUS " Add"))
@@ -1064,6 +1222,7 @@ protected:
 
         DrawFileDialogs();
         DrawConfirmDialog();
+        DrawProjectDialogs();
     }
 
     void DrawFileDialogs()
@@ -1823,6 +1982,18 @@ protected:
             if (ImGui::SliderFloat("Restitution", &a.restitution, 0.f, 1.f))
                 ApplyPhysicsAttribute(prim);
         }
+        else if (name == "Script")
+        {
+            auto& a = prim.GetAttribute<ecs::ScriptAttribute>();
+            char buffer[512];
+            snprintf(buffer, sizeof(buffer), "%s", a.path.c_str());
+            if (ImGui::InputText("Path (.lua)", buffer, sizeof(buffer)))
+            {
+                a.path = buffer;
+                m_Dirty = true;
+            }
+            ImGui::TextDisabled("Runs update(dt) during Play. API: engine.log/get_position/set_position/spawn/time");
+        }
         else if (name == "Primitive")
         {
             const auto& a = prim.GetAttribute<ecs::PrimitiveAttribute>();
@@ -1888,7 +2059,7 @@ protected:
                     {
                         if (!prim.HasAttribute<ecs::ModelAttribute>())
                             ecs::AttributeRegistry::Get().AddDefault(m_Stage.GetRegistry(), prim.GetEntity(), "Model");
-                        prim.GetAttribute<ecs::ModelAttribute>().path = std::filesystem::relative(path, m_RootDir).generic_string();
+                        prim.GetAttribute<ecs::ModelAttribute>().path = std::filesystem::relative(path, m_ProjectRoot.empty() ? m_RootDir : m_ProjectRoot).generic_string();
                         Log("Assigned model to selected prim");
                     }
                     else
@@ -2105,6 +2276,26 @@ private:
     bool m_Dirty = false;
     std::string m_ConfirmAction;
     std::filesystem::path m_ConfirmPath;
+    engine::ScriptSystem m_Scripts;
+    std::filesystem::path m_ProjectRoot;
+    std::string m_ProjectName;
+    bool m_ShowNewProjectDialog = false;
+    bool m_ShowOpenProjectDialog = false;
+    char m_NewProjectName[128] = {};
+    std::filesystem::path m_ProjectBrowseDir;
+
+    std::filesystem::path StagesDir() const
+    {
+        return m_ProjectRoot.empty() ? m_RootDir / "stages" : m_ProjectRoot / "stages";
+    }
+    std::filesystem::path AssetsDir() const
+    {
+        return m_ProjectRoot.empty() ? m_RootDir / "media" : m_ProjectRoot / "assets";
+    }
+    std::filesystem::path ScriptsDir() const
+    {
+        return m_ProjectRoot.empty() ? m_RootDir / "scripts" : m_ProjectRoot / "scripts";
+    }
     ImVec2 m_DragStartMouse = ImVec2(0.f, 0.f);
     ecs::TransformAttribute m_DragStartTransform;
     entt::entity m_DragEntity = entt::null;

@@ -121,6 +121,18 @@ namespace donut::ecs
             attribute.path = donut::json::Read<std::string>(in["path"], attribute.path);
             return attribute;
         }
+
+        void SerializeScript(const ScriptAttribute& attribute, Json::Value& out)
+        {
+            donut::json::Write<std::string>(out["path"], attribute.path);
+        }
+
+        ScriptAttribute DeserializeScript(const Json::Value& in)
+        {
+            ScriptAttribute attribute;
+            attribute.path = donut::json::Read<std::string>(in["path"], attribute.path);
+            return attribute;
+        }
     }
 
     AttributeRegistry& AttributeRegistry::Get()
@@ -234,5 +246,6 @@ namespace donut::ecs
         registry.RegisterAttribute<DirectionalLightAttribute>("DirectionalLight", SerializeDirectionalLight, DeserializeDirectionalLight);
         registry.RegisterAttribute<SkyAttribute>("Sky", SerializeSky, DeserializeSky);
         registry.RegisterAttribute<ModelAttribute>("Model", SerializeModel, DeserializeModel);
+        registry.RegisterAttribute<ScriptAttribute>("Script", SerializeScript, DeserializeScript);
     }
 }

@@ -76,6 +76,11 @@ namespace donut::ecs
         int type = 0;
     };
 
+    struct ScriptAttribute
+    {
+        std::string path;
+    };
+
     
     
     class AttributeRegistry
