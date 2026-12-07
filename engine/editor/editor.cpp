@@ -171,7 +171,6 @@ public:
         }
         m_StageFile = std::filesystem::path();
         m_BrowseDir = StagesDir();
-        m_ProjectBrowseDir = m_RootDir / "projects";
         m_Scripts.SetSearchDir(ScriptsDir().generic_string());
         m_Scripts.SetHost({
             [this](const std::string& msg) { Log("[lua] " + msg); },
@@ -892,21 +891,6 @@ protected:
         }
     }
 
-    void CreateProject(const std::filesystem::path& root, const std::string& name)
-    {
-        std::error_code ec;
-        std::filesystem::create_directories(root / "stages", ec);
-        std::filesystem::create_directories(root / "scripts", ec);
-        std::filesystem::create_directories(root / "assets", ec);
-        std::filesystem::create_directories(root / "archtypes", ec);
-        std::ofstream out(root / "project.json");
-        out << "{\n  \"name\": \"" << name << "\"\n}\n";
-        out.close();
-        const std::string gitCmd = "git init \"" + root.generic_string() + "\"";
-        std::system(gitCmd.c_str());
-        ActivateProject(root);
-    }
-
     void LoadRecent()
     {
         m_RecentProjects.clear();
@@ -945,68 +929,6 @@ protected:
         RefreshContent();
         m_LauncherActive = false;
         Log("Project: " + m_ProjectName);
-    }
-
-    void DrawProjectDialogs()
-    {
-        if (m_ShowNewProjectDialog)
-        {
-            ImGui::OpenPopup("New Project");
-            m_ShowNewProjectDialog = false;
-        }
-        if (m_ShowOpenProjectDialog)
-        {
-            ImGui::OpenPopup("Open Project");
-            m_ShowOpenProjectDialog = false;
-        }
-        const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
-        ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-        if (ImGui::BeginPopupModal("New Project", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
-        {
-            ImGui::InputText("Name", m_NewProjectName, sizeof(m_NewProjectName));
-            if (ImGui::Button("Create", ImVec2(120, 0)) && m_NewProjectName[0])
-            {
-                CreateProject(m_WorkspaceRoot / m_NewProjectName, m_NewProjectName);
-                m_NewProjectName[0] = 0;
-                ImGui::CloseCurrentPopup();
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Cancel", ImVec2(120, 0)))
-                ImGui::CloseCurrentPopup();
-            ImGui::EndPopup();
-        }
-        ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-        if (ImGui::BeginPopupModal("Open Project", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
-        {
-            ImGui::TextDisabled("%s", m_ProjectBrowseDir.generic_string().c_str());
-            ImGui::Separator();
-            ImGui::BeginChild("ProjectList", ImVec2(420, 260), true);
-            if (m_ProjectBrowseDir.has_parent_path())
-                if (ImGui::Selectable(".."))
-                    m_ProjectBrowseDir = m_ProjectBrowseDir.parent_path();
-            std::error_code ec;
-            for (const auto& entry : std::filesystem::directory_iterator(m_ProjectBrowseDir, ec))
-            {
-                if (!entry.is_directory())
-                    continue;
-                const bool isProject = std::filesystem::exists(entry.path() / "project.json", ec);
-                const std::string label = (isProject ? "[proj] " : "[dir] ") + entry.path().filename().generic_string();
-                if (ImGui::Selectable(label.c_str()))
-                {
-                    if (isProject)
-                    {
-                        ActivateProject(entry.path());
-                        ImGui::CloseCurrentPopup();
-                    }
-                    else
-                        m_ProjectBrowseDir = entry.path();
-                }
-            }
-            ImGui::EndChild();
-            if (ImGui::Button("Cancel", ImVec2(120, 0)))
-                ImGui::CloseCurrentPopup();
-            ImGui::EndPopup();
-        }
     }
 
     void SyncAddedObjects()
@@ -1125,26 +1047,6 @@ protected:
                     Play();
                 ImGui::EndMenu();
             }
-        if (ImGui::BeginMenu(ICON_FA_FOLDER " Project"))
-        {
-            if (ImGui::MenuItem("New Project..."))
-                m_ShowNewProjectDialog = true;
-            if (ImGui::MenuItem("Open Project..."))
-            {
-                m_ShowOpenProjectDialog = true;
-                m_ProjectBrowseDir = m_WorkspaceRoot;
-            }
-            if (ImGui::MenuItem("Close Project", nullptr, false, !m_ProjectRoot.empty()))
-            {
-                m_ProjectRoot.clear();
-                m_ProjectName.clear();
-                m_BrowseDir = StagesDir();
-                RefreshContent();
-            }
-            ImGui::Separator();
-            ImGui::TextDisabled("%s", m_ProjectRoot.empty() ? "no project" : m_ProjectName.c_str());
-            ImGui::EndMenu();
-        }
         if (ImGui::MenuItem(m_Playing ? (ICON_FA_STOP " Stop") : (ICON_FA_PLAY " Play")))
             Play();
         if (ImGui::BeginMenu(ICON_FA_PLUS " Add"))
@@ -1265,7 +1167,6 @@ protected:
 
         DrawFileDialogs();
         DrawConfirmDialog();
-        DrawProjectDialogs();
     }
 
     void DrawFileDialogs()
@@ -2370,10 +2271,6 @@ private:
     std::filesystem::path m_WorkspaceRoot;
     bool m_LauncherActive = false;
     std::vector<std::filesystem::path> m_RecentProjects;
-    bool m_ShowNewProjectDialog = false;
-    bool m_ShowOpenProjectDialog = false;
-    char m_NewProjectName[128] = {};
-    std::filesystem::path m_ProjectBrowseDir;
 
     std::filesystem::path StagesDir() const
     {
