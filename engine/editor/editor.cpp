@@ -476,9 +476,6 @@ public:
             if (key == GLFW_KEY_DELETE || key == GLFW_KEY_BACKSPACE) { RequestConfirm("remove", {}); return true; }
             if (key == GLFW_KEY_F) { FrameSelected(); return true; }
             if (key == GLFW_KEY_ESCAPE) { m_Selected = entt::null; return true; }
-            if (key == GLFW_KEY_1) { m_GizmoMode = 0; return true; }
-            if (key == GLFW_KEY_2) { m_GizmoMode = 1; return true; }
-            if (key == GLFW_KEY_3) { m_GizmoMode = 2; return true; }
             if (key == GLFW_KEY_T) { m_GizmoLocal = !m_GizmoLocal; return true; }
         }
         if (key == GLFW_KEY_F8 && action == GLFW_PRESS && m_RtReady && !m_Playing)
@@ -1184,15 +1181,7 @@ protected:
                 if (ImGui::MenuItem("CMAA2 (AA)", nullptr, &m_Cmaa2Enabled, m_RtEnabled))
                     m_Rt.SetCmaa2Enabled(m_Cmaa2Enabled);
                 ImGui::Separator();
-                ImGui::MenuItem("Stats Overlay", nullptr, &m_ShowStats);
-                if (ImGui::BeginMenu("Gizmo Mode"))
-                {
-                    if (ImGui::MenuItem("Translate (1)", nullptr, m_GizmoMode == 0)) m_GizmoMode = 0;
-                    if (ImGui::MenuItem("Rotate (2)", nullptr, m_GizmoMode == 1)) m_GizmoMode = 1;
-                    if (ImGui::MenuItem("Scale (3)", nullptr, m_GizmoMode == 2)) m_GizmoMode = 2;
-                    ImGui::MenuItem("Local Space (T)", nullptr, &m_GizmoLocal);
-                    ImGui::EndMenu();
-                }
+                ImGui::MenuItem("Local Space (T)", nullptr, &m_GizmoLocal);
                 ImGui::Separator();
                 if (ImGui::MenuItem("FSR 3.1 Upscale", nullptr, &m_FsrEnabled, m_RtEnabled))
                     m_Rt.SetFsrEnabled(m_FsrEnabled);
@@ -1243,7 +1232,8 @@ protected:
             DrawEditorGizmo();
             DrawViewportIcons();
         }
-        DrawViewportOverlays();
+        if (!m_Playing)
+            DrawViewportOverlays();
 
         ImGuiViewport* mainVp = ImGui::GetMainViewport();
         ImGuiDockNode* centralNode = ImGui::DockBuilderGetCentralNode(dock);
@@ -1490,7 +1480,6 @@ protected:
         int hover = 0;
         if (!isLight)
         {
-            if (m_GizmoMode == 2)
             for (int i = 0; i < 3; i++)
             {
                 if (!endValid[i])
@@ -1502,7 +1491,7 @@ protected:
                 if (dx * dx + dy * dy < 100.f)
                     hover = 7 + i;
             }
-            if (hover == 0 && m_GizmoMode == 0)
+            if (hover == 0)
             {
                 for (int i = 0; i < 3; i++)
                 {
@@ -1511,7 +1500,7 @@ protected:
                 }
             }
         }
-        if (hover == 0 && m_GizmoMode == 1)
+        if (hover == 0)
         {
             for (int i = 0; i < 3; i++)
             {
@@ -1543,7 +1532,6 @@ protected:
             }
         }
         m_GizmoHover = hover;
-        if (m_GizmoMode == 1)
         for (int i = 0; i < 3; i++)
         {
             const dm::float3 u = axes[(i + 1) % 3];
@@ -1578,7 +1566,6 @@ protected:
                 const float dirX = ends[i].x - origin.x;
                 const float dirY = ends[i].y - origin.y;
                 const float dirLength = std::sqrt(dirX * dirX + dirY * dirY);
-                if (m_GizmoMode == 0)
                 {
                     drawList->AddLine(origin, ends[i], AxisColor(i, translateHighlighted), translateHighlighted ? 3.f : 2.f);
                     if (dirLength > 1.f)
@@ -1593,7 +1580,6 @@ protected:
                             AxisColor(i, translateHighlighted));
                     }
                 }
-                if (m_GizmoMode == 2)
                 {
                     const float sx = origin.x + dirX * 1.15f;
                     const float sy = origin.y + dirY * 1.15f;
@@ -1742,6 +1728,7 @@ protected:
     {
         ImDrawList* drawList = ImGui::GetForegroundDrawList();
         drawList->PushClipRect(m_ViewportPos, ImVec2(m_ViewportPos.x + m_ViewportSize.x, m_ViewportPos.y + m_ViewportSize.y), true);
+        const ImU32 selGreen = IM_COL32(60, 255, 120, 255);
         if (m_Selected != entt::null)
         {
             ecs::Prim prim(m_Stage.GetRegistry(), m_Selected);
@@ -1749,35 +1736,49 @@ protected:
             {
                 dm::float3 t, s; dm::quaternion<float> r; dm::float4 c;
                 GetProxy(prim, t, r, s, c);
-                ImVec2 mn(1e9f, 1e9f), mx(-1e9f, -1e9f);
-                bool any = false;
+                ImVec2 pts[8];
+                bool ok[8];
                 for (int i = 0; i < 8; i++)
                 {
                     const dm::float3 local((i & 1) ? s.x : -s.x, (i & 2) ? s.y : -s.y, (i & 4) ? s.z : -s.z);
-                    const dm::float3 world = t + RotateVec(r, local);
-                    ImVec2 screen;
-                    if (ProjectToScreen(world, screen))
-                    {
-                        any = true;
-                        mn.x = std::min(mn.x, screen.x); mn.y = std::min(mn.y, screen.y);
-                        mx.x = std::max(mx.x, screen.x); mx.y = std::max(mx.y, screen.y);
-                    }
+                    ok[i] = ProjectToScreen(t + RotateVec(r, local), pts[i]);
                 }
-                if (any)
-                {
-                    drawList->AddRect(mn, mx, IM_COL32(255, 140, 40, 255), 0.f, 0, 1.5f);
-                    const std::string name = prim.HasAttribute<ecs::NameAttribute>() ? prim.GetAttribute<ecs::NameAttribute>().value : "prim";
-                    drawList->AddText(ImVec2(mn.x, mn.y - 16.f), IM_COL32(255, 140, 40, 255), name.c_str());
-                }
+                const int edges[12][2] = { {0,1},{1,3},{3,2},{2,0},{4,5},{5,7},{7,6},{6,4},{0,4},{1,5},{2,6},{3,7} };
+                for (auto& e : edges)
+                    if (ok[e[0]] && ok[e[1]])
+                        drawList->AddLine(pts[e[0]], pts[e[1]], selGreen, 2.f);
             }
         }
-        if (m_ShowStats)
+        if (m_GizmoActive != 0 && m_DragEntity != entt::null)
         {
-            const char* modeName[] = { "Translate", "Rotate", "Scale" };
-            char buf[160];
-            snprintf(buf, sizeof(buf), "%.0f FPS | %zu prims | %s | %s", ImGui::GetIO().Framerate, m_Stage.GetPrimCount(),
-                modeName[m_GizmoMode], m_GizmoLocal ? "Local" : "World");
-            drawList->AddText(ImVec2(m_ViewportPos.x + 8.f, m_ViewportPos.y + 8.f), IM_COL32(200, 200, 200, 220), buf);
+            ecs::Prim dp(m_Stage.GetRegistry(), m_DragEntity);
+            if (dp.IsValid() && dp.HasAttribute<ecs::TransformAttribute>())
+            {
+                const auto& cur = dp.GetAttribute<ecs::TransformAttribute>();
+                char buf[160];
+                const int mode = (m_GizmoActive - 1) / 3;
+                if (mode == 0)
+                {
+                    const dm::float3 d = cur.translation - m_DragStartTransform.translation;
+                    snprintf(buf, sizeof(buf), "Move  (%.2f, %.2f, %.2f)  |d|=%.2f", d.x, d.y, d.z, dm::length(d));
+                }
+                else if (mode == 1)
+                {
+                    const dm::quaternion<float> q0 = dm::quaternion<float>::fromXYZW(m_DragStartTransform.rotation);
+                    const dm::quaternion<float> q1 = dm::quaternion<float>::fromXYZW(cur.rotation);
+                    const float dot = std::abs(dm::dot(q0, q1));
+                    const float deg = 2.f * std::acos(std::min(1.f, dot)) * 180.f / dm::PI_f;
+                    snprintf(buf, sizeof(buf), "Rotate  %.1f deg", deg);
+                }
+                else
+                {
+                    snprintf(buf, sizeof(buf), "Scale  (%.2f, %.2f, %.2f)", cur.scaling.x, cur.scaling.y, cur.scaling.z);
+                }
+                const ImVec2 mp = ImGui::GetIO().MousePos;
+                const ImVec2 ts = ImGui::CalcTextSize(buf);
+                drawList->AddRectFilled(ImVec2(mp.x + 14.f, mp.y - 26.f), ImVec2(mp.x + 22.f + ts.x, mp.y - 6.f), IM_COL32(10, 12, 14, 220), 3.f);
+                drawList->AddText(ImVec2(mp.x + 18.f, mp.y - 22.f), selGreen, buf);
+            }
         }
         drawList->PopClipRect();
     }
@@ -2310,9 +2311,7 @@ private:
     dm::float3 m_PrevCamTarget = dm::float3(0.f);
     int m_GizmoHover = 0;
     int m_GizmoActive = 0;
-    int m_GizmoMode = 0;
     bool m_GizmoLocal = false;
-    bool m_ShowStats = true;
     char m_ContentFilter[128] = {};
     std::vector<std::string> m_ConsoleHistory;
     size_t m_HistoryPos = 0;
