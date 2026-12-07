@@ -2036,10 +2036,26 @@ protected:
                     for (const auto& m : mats)
                     {
                         ImGui::PushID(m.name.c_str());
+                        if (m.baseTexture)
+                            ImGui::Image((ImTextureID)(uintptr_t)m.baseTexture.Get(), ImVec2(44, 44));
+                        else
+                            ImGui::ColorButton("##base", ImVec4(m.baseColor.x, m.baseColor.y, m.baseColor.z, 1.f),
+                                ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoPicker, ImVec2(44, 44));
+                        ImGui::SameLine();
+                        ImGui::BeginGroup();
                         ImGui::Text("%s", m.name.empty() ? "(unnamed)" : m.name.c_str());
                         ImGui::TextDisabled("rough %.2f  metal %.2f", m.roughness, m.metalness);
-                        if (!m.texture.empty())
-                            ImGui::TextDisabled("%s", std::filesystem::path(m.texture).filename().generic_string().c_str());
+                        if (!m.slots.empty())
+                        {
+                            std::string joined;
+                            for (const auto& s : m.slots)
+                            {
+                                if (!joined.empty()) joined += " + ";
+                                joined += s;
+                            }
+                            ImGui::TextDisabled("%s", joined.c_str());
+                        }
+                        ImGui::EndGroup();
                         ImGui::Separator();
                         ImGui::PopID();
                     }

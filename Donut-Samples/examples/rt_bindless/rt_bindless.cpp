@@ -1395,6 +1395,8 @@ public:
         float metalness = 0.f;
         dm::float3 baseColor = dm::float3(1.f);
         std::string texture;
+        nvrhi::TextureHandle baseTexture;
+        std::vector<std::string> slots;
     };
 
     std::vector<MaterialSummary> GetModelMaterials(const std::string& modelName) const
@@ -1434,6 +1436,14 @@ public:
                 s.metalness = mat->metalness;
                 s.baseColor = mat->baseOrDiffuseColor;
                 s.texture = mat->baseOrDiffuseTexture ? mat->baseOrDiffuseTexture->path : std::string();
+                s.baseTexture = mat->baseOrDiffuseTexture ? mat->baseOrDiffuseTexture->texture : nullptr;
+                if (mat->baseOrDiffuseTexture) s.slots.push_back("Base");
+                if (mat->metalRoughOrSpecularTexture) s.slots.push_back(mat->useSpecularGlossModel ? "SpecGloss" : "ORM");
+                if (mat->normalTexture) s.slots.push_back("Normal");
+                if (mat->emissiveTexture) s.slots.push_back("Emissive");
+                if (mat->occlusionTexture) s.slots.push_back("Occlusion");
+                if (mat->opacityTexture) s.slots.push_back("Opacity");
+                if (mat->transmissionTexture) s.slots.push_back("Transmission");
                 out.push_back(s);
             }
         }
