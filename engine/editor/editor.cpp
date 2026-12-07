@@ -298,6 +298,16 @@ public:
             {
                 m_Rt.LoadStageFile(path);
                 RestoreAddedObjects();
+                for (ecs::Prim prim : m_Stage.GetPrims())
+                {
+                    if (prim.HasAttribute<ecs::CameraAttribute>())
+                    {
+                        const auto& cam = prim.GetAttribute<ecs::CameraAttribute>();
+                        m_Rt.SetCameraLookAt(cam.position, cam.target);
+                        m_Rt.SetFovDegrees(cam.fovDegrees);
+                        break;
+                    }
+                }
             }
             Log("Loaded stage: " + path.generic_string());
             RefreshContent();

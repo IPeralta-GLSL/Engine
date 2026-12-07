@@ -133,6 +133,34 @@ namespace donut::ecs
             attribute.path = donut::json::Read<std::string>(in["path"], attribute.path);
             return attribute;
         }
+
+        void SerializePrimitive(const PrimitiveAttribute& attribute, Json::Value& out)
+        {
+            donut::json::Write<int>(out["type"], attribute.type);
+        }
+
+        PrimitiveAttribute DeserializePrimitive(const Json::Value& in)
+        {
+            PrimitiveAttribute attribute;
+            attribute.type = donut::json::Read<int>(in["type"], attribute.type);
+            return attribute;
+        }
+
+        void SerializeJoltPhysics(const JoltPhysicsAttribute& attribute, Json::Value& out)
+        {
+            donut::json::Write<bool>(out["isStatic"], attribute.isStatic);
+            donut::json::Write<float>(out["friction"], attribute.friction);
+            donut::json::Write<float>(out["restitution"], attribute.restitution);
+        }
+
+        JoltPhysicsAttribute DeserializeJoltPhysics(const Json::Value& in)
+        {
+            JoltPhysicsAttribute attribute;
+            attribute.isStatic = donut::json::Read<bool>(in["isStatic"], attribute.isStatic);
+            attribute.friction = donut::json::Read<float>(in["friction"], attribute.friction);
+            attribute.restitution = donut::json::Read<float>(in["restitution"], attribute.restitution);
+            return attribute;
+        }
     }
 
     AttributeRegistry& AttributeRegistry::Get()
@@ -247,5 +275,7 @@ namespace donut::ecs
         registry.RegisterAttribute<SkyAttribute>("Sky", SerializeSky, DeserializeSky);
         registry.RegisterAttribute<ModelAttribute>("Model", SerializeModel, DeserializeModel);
         registry.RegisterAttribute<ScriptAttribute>("Script", SerializeScript, DeserializeScript);
+        registry.RegisterAttribute<PrimitiveAttribute>("Primitive", SerializePrimitive, DeserializePrimitive);
+        registry.RegisterAttribute<JoltPhysicsAttribute>("Jolt Physics", SerializeJoltPhysics, DeserializeJoltPhysics);
     }
 }
