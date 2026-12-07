@@ -1388,6 +1388,48 @@ public:
         m_Camera.GamepadUpdate(lx, ly, rx, ry, ud, sp, dt);
     }
 
+    struct MaterialSummary
+    {
+        std::string name;
+        float roughness = 0.f;
+        float metalness = 0.f;
+        dm::float3 baseColor = dm::float3(1.f);
+        std::string texture;
+    };
+
+    std::vector<MaterialSummary> GetModelMaterials(const std::string& modelName) const
+    {
+        std::vector<MaterialSummary> out;
+        if (!m_Scene)
+            return out;
+        std::vector<const engine::Material*> seen;
+        for (const auto& instance : m_Scene->GetSceneGraph()->GetMeshInstances())
+        {
+            auto* top = instance->GetNode();
+            while (top->GetParent() && top->GetParent()->GetParent())
+                top = top->GetParent();
+            if (top->GetName() != modelName)
+                continue;
+            for (const auto& geo : instance->GetMesh()->geometries)
+            {
+                const engine::Material* mat = geo->material.get();
+                if (!mat)
+                    continue;
+                if (std::find(seen.begin(), seen.end(), mat) != seen.end())
+                    continue;
+                seen.push_back(mat);
+                MaterialSummary s;
+                s.name = mat->name;
+                s.roughness = mat->roughness;
+                s.metalness = mat->metalness;
+                s.baseColor = mat->baseOrDiffuseColor;
+                s.texture = mat->baseOrDiffuseTexture ? mat->baseOrDiffuseTexture->path : std::string();
+                out.push_back(s);
+            }
+        }
+        return out;
+    }
+
     void SetModelVisible(const std::string& name, bool visible)
     {
         if (visible)

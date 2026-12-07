@@ -2025,6 +2025,26 @@ protected:
             snprintf(buffer, sizeof(buffer), "%s", a.path.c_str());
             if (ImGui::InputText("Path", buffer, sizeof(buffer)))
                 a.path = buffer;
+            const std::string modelName = prim.HasAttribute<ecs::NameAttribute>() ? prim.GetAttribute<ecs::NameAttribute>().value : std::string();
+            const auto mats = m_Rt.GetModelMaterials(modelName);
+            if (!mats.empty())
+            {
+                char hdr[64];
+                snprintf(hdr, sizeof(hdr), "Materials (%zu)", mats.size());
+                if (ImGui::CollapsingHeader(hdr))
+                {
+                    for (const auto& m : mats)
+                    {
+                        ImGui::PushID(m.name.c_str());
+                        ImGui::Text("%s", m.name.empty() ? "(unnamed)" : m.name.c_str());
+                        ImGui::TextDisabled("rough %.2f  metal %.2f", m.roughness, m.metalness);
+                        if (!m.texture.empty())
+                            ImGui::TextDisabled("%s", std::filesystem::path(m.texture).filename().generic_string().c_str());
+                        ImGui::Separator();
+                        ImGui::PopID();
+                    }
+                }
+            }
         }
         else if (name == "Jolt Physics")
         {
