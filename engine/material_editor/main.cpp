@@ -371,6 +371,9 @@ int main(int argc, char** argv)
         ImGui::EndChild();
         ImGui::SameLine();
 
+        const bool uiActive = ImGui::IsAnyItemActive() || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+        if (uiActive)
+            ed::Suspend();
         ed::Begin("NodeCanvas");
         for (auto& n : graph.nodes)
         {
@@ -634,6 +637,8 @@ int main(int argc, char** argv)
             ed::AcceptNewItem();
         }
         ed::End();
+        if (uiActive)
+            ed::Resume();
 
         if (openAddCtx)
         {
