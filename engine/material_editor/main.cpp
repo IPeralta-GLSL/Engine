@@ -164,6 +164,65 @@ int main(int argc, char** argv)
         }
     };
 
+    struct Clipboard
+    {
+        std::vector<MatNode> nodes;
+        std::vector<MatLink> links;
+    };
+    Clipboard clipboard;
+    auto copyNodes = [&](const std::vector<int>& ids)
+    {
+        clipboard.nodes.clear();
+        clipboard.links.clear();
+        for (int id : ids)
+            if (const MatNode* n = FindNode(graph, id))
+                clipboard.nodes.push_back(*n);
+        for (const auto& l : graph.links)
+            if (std::find(ids.begin(), ids.end(), l.fromNode) != ids.end() &&
+                std::find(ids.begin(), ids.end(), l.toNode) != ids.end())
+                clipboard.links.push_back(l);
+    };
+    auto pasteClipboard = [&](float px, float py)
+    {
+        if (clipboard.nodes.empty())
+            return;
+        pushUndo();
+        std::unordered_map<int, int> remap;
+        const float ox = clipboard.nodes[0].x, oy = clipboard.nodes[0].y;
+        for (auto n : clipboard.nodes)
+        {
+            const int nid = graph.nextId++;
+            remap[n.id] = nid;
+            n.id = nid;
+            n.x = px + (n.x - ox);
+            n.y = py + (n.y - oy);
+            graph.nodes.push_back(n);
+        }
+        for (auto l : clipboard.links)
+        {
+            l.id = graph.nextId++;
+            l.fromNode = remap[l.fromNode];
+            l.toNode = remap[l.toNode];
+            graph.links.push_back(l);
+        }
+    };
+    auto deleteNode = [&](int id)
+    {
+        pushUndo();
+        graph.nodes.erase(std::remove_if(graph.nodes.begin(), graph.nodes.end(),
+            [&](const MatNode& n) { return n.id == id; }), graph.nodes.end());
+        graph.links.erase(std::remove_if(graph.links.begin(), graph.links.end(),
+            [&](const MatLink& l) { return l.fromNode == id || l.toNode == id; }), graph.links.end());
+    };
+    auto disconnectNode = [&](int id)
+    {
+        pushUndo();
+        graph.links.erase(std::remove_if(graph.links.begin(), graph.links.end(),
+            [&](const MatLink& l) { return l.fromNode == id || l.toNode == id; }), graph.links.end());
+    };
+    int contextNode = -1;
+    bool openNodeCtx = false, openAddCtx = false;
+
     if (!glfwInit())
     {
         std::fprintf(stderr, "material_editor: glfwInit failed\n");
@@ -284,6 +343,9 @@ int main(int argc, char** argv)
                     n.texture = buf;
                 trackEdit();
                 ImGui::PopItemWidth();
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Copy"))
+                    ImGui::SetClipboardText(n.texture.c_str());
                 if (!n.texture.empty())
                 {
                     const GLuint thumb = GetThumb((rootDir / n.texture).generic_string());
@@ -365,11 +427,46 @@ int main(int argc, char** argv)
         for (const auto& l : graph.links)
             ed::Link(ed::LinkId(l.id), OutPin(l.fromNode, l.fromPin), InPin(l.toNode, l.toPin), ImVec4(0.260f, 0.720f, 0.350f, 1.f), 2.f);
 
+        if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C))
+        {
+            std::vector<int> ids;
+            const ed::NodeId hov = ed::GetHoveredNode();
+            if (hov.Get())
+                ids.push_back(int(hov.Get()));
+            else
+            {
+                ed::NodeId sel[64];
+                const int n = ed::GetSelectedNodes(sel, 64);
+                for (int i = 0; i < n; i++)
+                    ids.push_back(int(sel[i].Get()));
+            }
+            if (!ids.empty())
+                copyNodes(ids);
+        }
+        else if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V))
+        {
+            const ImVec2 mp = ed::ScreenToCanvas(ImGui::GetIO().MousePos);
+            pasteClipboard(mp.x, mp.y);
+        }
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+        {
+            const ed::NodeId hov = ed::GetHoveredNode();
+            if (hov.Get())
+            {
+                contextNode = int(hov.Get());
+                openNodeCtx = true;
+            }
+            else
+                openAddCtx = true;
+        }
+
         ed::PinId startId = 0, endId = 0;
         if (ed::QueryNewLink(&startId, &endId))
         {
-            const int s = int(startId.Get());
-            const int e = int(endId.Get());
+            int s = int(startId.Get());
+            int e = int(endId.Get());
+            if (s % 100 >= 50 && e % 100 < 50)
+                std::swap(s, e);
             const int fn = s / 100, fp = s % 100, tn = e / 100, tp = (e % 100) - 50;
             if (s % 100 < 50 && e % 100 >= 50 && fn != tn)
             {
@@ -408,6 +505,35 @@ int main(int argc, char** argv)
             ed::AcceptNewItem();
         }
         ed::End();
+
+        if (openAddCtx)
+        {
+            ImGui::SetNextWindowPos(ImGui::GetIO().MousePos, ImGuiCond_Appearing);
+            ImGui::OpenPopup("AddNodeMenu");
+            openAddCtx = false;
+        }
+        if (openNodeCtx)
+        {
+            ImGui::SetNextWindowPos(ImGui::GetIO().MousePos, ImGuiCond_Appearing);
+            ImGui::OpenPopup("NodeContext");
+            openNodeCtx = false;
+        }
+        if (ImGui::BeginPopup("NodeContext"))
+        {
+            if (ImGui::MenuItem("Copy"))
+                copyNodes({ contextNode });
+            if (ImGui::MenuItem("Duplicate"))
+            {
+                copyNodes({ contextNode });
+                if (const MatNode* n = FindNode(graph, contextNode))
+                    pasteClipboard(n->x + 40, n->y + 40);
+            }
+            if (ImGui::MenuItem("Disconnect All"))
+                disconnectNode(contextNode);
+            if (ImGui::MenuItem("Delete"))
+                deleteNode(contextNode);
+            ImGui::EndPopup();
+        }
 
         const MatPBR p = EvaluatePBR(graph);
         ImGui::Separator();
