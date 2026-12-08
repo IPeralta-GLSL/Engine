@@ -105,6 +105,7 @@ static int g_Revision = 0;
 static int g_LastLiveRev = -1;
 static char g_NodeSearch[64] = {};
 static bool g_ClosePrompt = false;
+static int g_PendingPin = -1;
 static std::unordered_map<int, std::pair<ImVec2, ImVec2>> g_NodeRects;
 
 static int AddNode(MaterialGraph& g, MatNodeType type, float x, float y)
@@ -556,6 +557,23 @@ int main(int argc, char** argv)
                     ed::EndPin();
                     ImGui::SameLine();
                     ImGui::Text("%s", ins[i]);
+                    bool connected = false;
+                    for (const auto& l : graph.links)
+                        if (l.toNode == n.id && l.toPin == i)
+                            connected = true;
+                    if (!connected)
+                    {
+                        ImGui::SameLine();
+                        if (i == 0 || i == 4)
+                        {
+                            const dm::float4& c = (i == 0) ? n.defBaseColor : n.defEmissive;
+                            ImGui::TextDisabled("[%.2f %.2f %.2f]", c.x, c.y, c.z);
+                        }
+                        else if (i == 1)
+                            ImGui::TextDisabled("%.2f", n.defRoughness);
+                        else if (i == 2)
+                            ImGui::TextDisabled("%.2f", n.defMetalness);
+                    }
                 }
             }
             ed::EndNode();
@@ -654,6 +672,45 @@ int main(int argc, char** argv)
             ed::AcceptNewItem();
         }
         ed::End();
+
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+        {
+            const ed::PinId hp = ed::GetHoveredPin();
+            if (hp.Get())
+            {
+                const int p = int(hp.Get());
+                if (g_PendingPin < 0)
+                    g_PendingPin = p;
+                else if ((g_PendingPin % 100 < 50) != (p % 100 < 50))
+                {
+                    const int out = (g_PendingPin % 100 < 50) ? g_PendingPin : p;
+                    const int in = (g_PendingPin % 100 < 50) ? p : g_PendingPin;
+                    const int fn = out / 100, fp = out % 100, tn = in / 100, tp = (in % 100) - 50;
+                    if (fn != tn)
+                    {
+                        pushUndo();
+                        graph.links.erase(std::remove_if(graph.links.begin(), graph.links.end(),
+                            [&](const MatLink& l) { return l.toNode == tn && l.toPin == tp; }), graph.links.end());
+                        MatLink l;
+                        l.id = graph.nextId++;
+                        l.fromNode = fn;
+                        l.fromPin = fp;
+                        l.toNode = tn;
+                        l.toPin = tp;
+                        graph.links.push_back(l);
+                    }
+                    g_PendingPin = -1;
+                }
+                else
+                    g_PendingPin = p;
+            }
+            else
+                g_PendingPin = -1;
+        }
+        if (g_PendingPin >= 0)
+            ImGui::TextDisabled("Click an %s pin to connect (Esc cancels)", (g_PendingPin % 100 < 50) ? "input" : "output");
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape))
+            g_PendingPin = -1;
 
         if (openAddCtx)
         {
