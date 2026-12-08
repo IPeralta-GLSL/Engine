@@ -103,6 +103,7 @@ static std::filesystem::path ExeDir()
 static ImVec2 g_PreviewMin(0, 0), g_PreviewMax(0, 0);
 static std::unordered_map<int, std::pair<ImVec2, int>> g_Pins;
 static int g_DragFromPin = -1;
+static int g_HoverLink = -1;
 
 struct SpherePreview
 {
@@ -382,11 +383,6 @@ int main(int argc, char** argv)
     };
     int contextNode = -1;
     bool openNodeCtx = false, openAddCtx = false;
-    auto recordPin = [&](ed::PinId id, int kind)
-    {
-        const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
-        g_Pins[int(id.Get())] = { ImVec2((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f), kind };
-    };
 
     if (!glfwInit())
     {
@@ -512,11 +508,6 @@ int main(int argc, char** argv)
             if (n.type == MatNodeType::Texture)
             {
                 ImGui::Text("RGBA");
-                ImGui::SameLine();
-                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
-                ImGui::Dummy(ImVec2(12, 12));
-                ed::EndPin();
-                recordPin(OutPin(n.id, 0), 1);
                 char buf[512];
                 snprintf(buf, sizeof(buf), "%s", n.texture.c_str());
                 ImGui::PushItemWidth(160);
@@ -534,22 +525,12 @@ int main(int argc, char** argv)
             else if (n.type == MatNodeType::Color)
             {
                 ImGui::Text("RGB");
-                ImGui::SameLine();
-                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
-                ImGui::Dummy(ImVec2(12, 12));
-                ed::EndPin();
-                recordPin(OutPin(n.id, 0), 1);
                 ImGui::ColorEdit4("##col", &n.color.x, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar);
                 trackEdit();
             }
             else if (n.type == MatNodeType::Float)
             {
                 ImGui::Text("Value");
-                ImGui::SameLine();
-                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
-                ImGui::Dummy(ImVec2(12, 12));
-                ed::EndPin();
-                recordPin(OutPin(n.id, 0), 1);
                 ImGui::PushItemWidth(120);
                 ImGui::DragFloat("##val", &n.value, 0.01f, 0.f, 1.f);
                 trackEdit();
@@ -557,24 +538,9 @@ int main(int argc, char** argv)
             }
             else if (n.type == MatNodeType::Math)
             {
-                ed::BeginPin(InPin(n.id, 0), ed::PinKind::Input);
-                ImGui::Dummy(ImVec2(12, 12));
-                ed::EndPin();
-                recordPin(InPin(n.id, 0), 0);
-                ImGui::SameLine();
                 ImGui::Text("A");
-                ed::BeginPin(InPin(n.id, 1), ed::PinKind::Input);
-                ImGui::Dummy(ImVec2(12, 12));
-                ed::EndPin();
-                recordPin(InPin(n.id, 1), 0);
-                ImGui::SameLine();
                 ImGui::Text("B");
                 ImGui::Text("Out");
-                ImGui::SameLine();
-                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
-                ImGui::Dummy(ImVec2(12, 12));
-                ed::EndPin();
-                recordPin(OutPin(n.id, 0), 1);
                 const char* ops[] = { "Add", "Multiply", "Lerp", "Power" };
                 ImGui::PushItemWidth(110);
                 ImGui::Combo("##op", &n.op, ops, 4);
@@ -586,11 +552,6 @@ int main(int argc, char** argv)
                 const char* ins[] = { "BaseColor", "Roughness", "Metalness", "Normal", "Emissive" };
                 for (int i = 0; i < 5; i++)
                 {
-                    ed::BeginPin(InPin(n.id, i), ed::PinKind::Input);
-                    ImGui::Dummy(ImVec2(12, 12));
-                    ed::EndPin();
-                    recordPin(InPin(n.id, i), 0);
-                    ImGui::SameLine();
                     ImGui::Text("%s", ins[i]);
                     bool connected = false;
                     for (const auto& l : graph.links)
@@ -616,13 +577,22 @@ int main(int argc, char** argv)
                 }
             }
             ed::EndNode();
+            {
+                const ImVec2 nmin = ImGui::GetItemRectMin(), nmax = ImGui::GetItemRectMax();
+                const float H = nmax.y - nmin.y;
+                int nIn = 0, nOut = 0;
+                if (n.type == MatNodeType::Math) { nIn = 2; nOut = 1; }
+                else if (n.type == MatNodeType::Output) nIn = 5;
+                else nOut = 1;
+                for (int i = 0; i < nIn; i++)
+                    g_Pins[int(InPin(n.id, i).Get())] = { ImVec2(nmin.x, nmin.y + (i + 1) * H / (nIn + 1)), 0 };
+                for (int i = 0; i < nOut; i++)
+                    g_Pins[int(OutPin(n.id, i).Get())] = { ImVec2(nmax.x, nmin.y + (i + 1) * H / (nOut + 1)), 1 };
+            }
             const ImVec2 pos = ed::GetNodePosition(ed::NodeId(n.id));
             n.x = pos.x;
             n.y = pos.y;
         }
-        for (const auto& l : graph.links)
-            ed::Link(ed::LinkId(l.id), OutPin(l.fromNode, l.fromPin), InPin(l.toNode, l.toPin), ImVec4(0.260f, 0.720f, 0.350f, 1.f), 2.f);
-
         if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C))
         {
             std::vector<int> ids;
@@ -646,13 +616,13 @@ int main(int argc, char** argv)
         }
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Right))
         {
-            const ed::LinkId hovLink = ed::GetHoveredLink();
+            const int hovLink = g_HoverLink;
             const ed::NodeId hov = ed::GetHoveredNode();
-            if (hovLink.Get())
+            if (hovLink >= 0)
             {
                 pushUndo();
                 graph.links.erase(std::remove_if(graph.links.begin(), graph.links.end(),
-                    [&](const MatLink& l) { return l.id == int(hovLink.Get()); }), graph.links.end());
+                    [&](const MatLink& l) { return l.id == hovLink; }), graph.links.end());
             }
             else if (hov.Get())
             {
@@ -663,39 +633,6 @@ int main(int argc, char** argv)
                 openAddCtx = true;
         }
 
-        ed::PinId startId = 0, endId = 0;
-        if (ed::QueryNewLink(&startId, &endId))
-        {
-            int s = int(startId.Get());
-            int e = int(endId.Get());
-            if (s % 100 >= 50 && e % 100 < 50)
-                std::swap(s, e);
-            const int fn = s / 100, fp = s % 100, tn = e / 100, tp = (e % 100) - 50;
-            if (s % 100 < 50 && e % 100 >= 50 && fn != tn)
-            {
-                pushUndo();
-                graph.links.erase(std::remove_if(graph.links.begin(), graph.links.end(),
-                    [&](const MatLink& l) { return l.toNode == tn && l.toPin == tp; }), graph.links.end());
-                MatLink l;
-                l.id = graph.nextId++;
-                l.fromNode = fn;
-                l.fromPin = fp;
-                l.toNode = tn;
-                l.toPin = tp;
-                graph.links.push_back(l);
-                ed::AcceptNewItem();
-            }
-            else
-                ed::RejectNewItem();
-        }
-        ed::LinkId deletedLink = 0;
-        if (ed::QueryDeletedLink(&deletedLink))
-        {
-            pushUndo();
-            graph.links.erase(std::remove_if(graph.links.begin(), graph.links.end(),
-                [&](const MatLink& l) { return l.id == int(deletedLink.Get()); }), graph.links.end());
-            ed::AcceptNewItem();
-        }
         ed::NodeId deletedNode = 0;
         if (ed::QueryDeletedNode(&deletedNode))
         {
@@ -710,35 +647,77 @@ int main(int argc, char** argv)
         ed::End();
 
         {
+            ImDrawList* dl = ImGui::GetForegroundDrawList();
             const ImVec2 mouse = ImGui::GetIO().MousePos;
-            auto pinAt = [&](const ImVec2& p) -> int
+            auto socketAt = [&](const ImVec2& p) -> int
             {
                 for (const auto& kv : g_Pins)
-                    if (std::abs(p.x - kv.second.first.x) < 10.f && std::abs(p.y - kv.second.first.y) < 10.f)
+                    if (std::abs(p.x - kv.second.first.x) < 9.f && std::abs(p.y - kv.second.first.y) < 9.f)
                         return kv.first;
                 return -1;
             };
+            auto bezier = [&](const ImVec2& a, const ImVec2& b, float t) -> ImVec2
+            {
+                const float dx = std::max(40.f, std::abs(b.x - a.x) * 0.5f);
+                const ImVec2 c1(a.x + dx, a.y), c2(b.x - dx, b.y);
+                const float u = 1.f - t;
+                return ImVec2(
+                    u*u*u*a.x + 3*u*u*t*c1.x + 3*u*t*t*c2.x + t*t*t*b.x,
+                    u*u*u*a.y + 3*u*u*t*c1.y + 3*u*t*t*c2.y + t*t*t*b.y);
+            };
+            g_HoverLink = -1;
+            for (const auto& l : graph.links)
+            {
+                const auto fo = g_Pins.find(int(OutPin(l.fromNode, l.fromPin).Get()));
+                const auto fi = g_Pins.find(int(InPin(l.toNode, l.toPin).Get()));
+                if (fo == g_Pins.end() || fi == g_Pins.end())
+                    continue;
+                const ImVec2 a = fo->second.first, b = fi->second.first;
+                bool hov = false;
+                for (int i = 0; i <= 20; i++)
+                {
+                    const ImVec2 p = bezier(a, b, i / 20.f);
+                    if (std::abs(p.x - mouse.x) < 6 && std::abs(p.y - mouse.y) < 6)
+                    {
+                        hov = true;
+                        break;
+                    }
+                }
+                if (hov)
+                    g_HoverLink = l.id;
+                dl->AddBezierCubic(a, ImVec2(a.x + 50, a.y), ImVec2(b.x - 50, b.y), b,
+                    hov ? IM_COL32(255, 200, 60, 255) : IM_COL32(60, 255, 120, 220), hov ? 3.f : 2.f, 24);
+            }
+            for (const auto& kv : g_Pins)
+            {
+                const bool hov = socketAt(mouse) == kv.first;
+                const ImU32 col = kv.second.second == 1 ? IM_COL32(60, 255, 120, 255) : IM_COL32(120, 180, 255, 255);
+                dl->AddCircleFilled(kv.second.first, hov ? 7.f : 5.f, col, 16);
+                dl->AddCircle(kv.second.first, hov ? 7.f : 5.f, IM_COL32(20, 24, 28, 255), 16, 1.5f);
+            }
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
             {
-                const int p = pinAt(mouse);
-                if (p >= 0 && g_Pins[p].second == 0)
+                const int p = socketAt(mouse);
+                if (p >= 0)
                     g_DragFromPin = p;
             }
             if (g_DragFromPin >= 0 && ImGui::IsMouseDown(ImGuiMouseButton_Left))
             {
                 const auto it = g_Pins.find(g_DragFromPin);
                 if (it != g_Pins.end())
-                    ImGui::GetForegroundDrawList()->AddLine(it->second.first, mouse, IM_COL32(60, 255, 120, 255), 2.f);
+                    dl->AddBezierCubic(it->second.first, ImVec2(it->second.first.x + 50, it->second.first.y),
+                        ImVec2(mouse.x - 50, mouse.y), mouse, IM_COL32(255, 255, 255, 200), 2.f, 24);
             }
             if (g_DragFromPin >= 0 && ImGui::IsMouseReleased(ImGuiMouseButton_Left))
             {
                 const int a = g_DragFromPin;
                 g_DragFromPin = -1;
-                const int target = pinAt(mouse);
-                if (target >= 0 && g_Pins[target].second == 1)
+                const int b = socketAt(mouse);
+                if (b >= 0 && b != a && g_Pins[a].second != g_Pins[b].second)
                 {
-                    const int fn = target / 100, fp = target % 100;
-                    const int tn = a / 100, tp = (a % 100) - 50;
+                    const int out = g_Pins[a].second == 1 ? a : b;
+                    const int in = g_Pins[a].second == 1 ? b : a;
+                    const int fn = out / 100, fp = out % 100, tn = in / 100, tp = (in % 100) - 50;
                     if (fn != tn)
                     {
                         pushUndo();
@@ -809,7 +788,8 @@ int main(int argc, char** argv)
         glfwGetFramebufferSize(window, &w, &h);
         glViewport(0, 0, w, h);
         glClearColor(0.086f, 0.090f, 0.098f, 1.f);
-        glClear(GL_COLOR_BUFFER_BIT);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         {
             GLuint tex = 0;
             bool useTex = false;
@@ -819,9 +799,7 @@ int main(int argc, char** argv)
                 useTex = tex != 0;
             }
             g_Sphere.Render(g_PreviewMin, g_PreviewMax, p.baseColor.color, p.roughness, tex, useTex, (float)glfwGetTime());
-            glViewport(0, 0, w, h);
         }
-        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         glfwSwapBuffers(window);
     }
 
