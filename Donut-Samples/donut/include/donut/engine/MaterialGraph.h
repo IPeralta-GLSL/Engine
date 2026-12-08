@@ -15,7 +15,11 @@ namespace donut::engine
         Color,
         Float,
         Math,
-        Output
+        Output,
+        Split,
+        Combine,
+        OneMinus,
+        Clamp
     };
 
     struct MatNode
@@ -106,6 +110,36 @@ namespace donut::engine
             else if (n->op == 1) { r.color = a.color * b.color; r.scalar = a.scalar * b.scalar; }
             else if (n->op == 2) { const float t = b.scalar; r.color = a.color * (1.f - t) + b.color * t; r.scalar = a.scalar * (1.f - t) + b.scalar * t; }
             else { r.scalar = std::pow(std::max(0.f, a.scalar), b.scalar); r.color = dm::float4(r.scalar, r.scalar, r.scalar, 1.f); }
+            break;
+        }
+        case MatNodeType::Split:
+        {
+            const MatEval a = input(0);
+            if (pin == 0) r.scalar = a.color.x;
+            else if (pin == 1) r.scalar = a.color.y;
+            else r.scalar = a.color.z;
+            r.color = dm::float4(r.scalar, r.scalar, r.scalar, 1.f);
+            break;
+        }
+        case MatNodeType::Combine:
+        {
+            const MatEval a = input(0), b = input(1), c = input(2);
+            r.color = dm::float4(a.scalar, b.scalar, c.scalar, 1.f);
+            r.scalar = (a.scalar + b.scalar + c.scalar) / 3.f;
+            break;
+        }
+        case MatNodeType::OneMinus:
+        {
+            const MatEval a = input(0);
+            r.scalar = 1.f - a.scalar;
+            r.color = dm::float4(1.f - a.color.x, 1.f - a.color.y, 1.f - a.color.z, 1.f);
+            break;
+        }
+        case MatNodeType::Clamp:
+        {
+            const MatEval a = input(0);
+            r.scalar = std::min(1.f, std::max(0.f, a.scalar));
+            r.color = dm::float4(std::min(1.f, std::max(0.f, a.color.x)), std::min(1.f, std::max(0.f, a.color.y)), std::min(1.f, std::max(0.f, a.color.z)), 1.f);
             break;
         }
         default:

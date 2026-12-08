@@ -1001,20 +1001,46 @@ protected:
         for (auto& [path, ref] : m_MaterialAssets)
         {
             std::error_code ec;
-            const auto now = std::filesystem::last_write_time(path, ec);
-            if (ec || now == ref.time)
-                continue;
-            ref.time = now;
-            std::ifstream in(path);
-            if (!in.good())
-                continue;
-            Json::Value root;
-            Json::CharReaderBuilder builder;
-            std::string errs;
-            if (!Json::parseFromStream(builder, in, &root, &errs))
-                continue;
-            m_Rt.ApplyMaterialGraph(ref.mat, donut::engine::LoadGraph(root));
-            Log("Applied material graph: " + ref.mat);
+            const std::string livePath = path + ".live";
+            const auto liveNow = std::filesystem::last_write_time(livePath, ec);
+            const bool liveExists = !ec;
+            auto applyFile = [&](const std::string& p)
+            {
+                std::ifstream in(p);
+                if (!in.good())
+                    return;
+                Json::Value root;
+                Json::CharReaderBuilder builder;
+                std::string errs;
+                if (!Json::parseFromStream(builder, in, &root, &errs))
+                    return;
+                m_Rt.ApplyMaterialGraph(ref.mat, donut::engine::LoadGraph(root));
+            };
+            if (liveExists)
+            {
+                if (liveNow != ref.liveTime)
+                {
+                    ref.liveTime = liveNow;
+                    ref.hadLive = true;
+                    applyFile(livePath);
+                }
+            }
+            else if (ref.hadLive)
+            {
+                ref.hadLive = false;
+                applyFile(path);
+                Log("Reverted material: " + ref.mat);
+            }
+            else
+            {
+                const auto now = std::filesystem::last_write_time(path, ec);
+                if (!ec && now != ref.time)
+                {
+                    ref.time = now;
+                    applyFile(path);
+                    Log("Applied material graph: " + ref.mat);
+                }
+            }
         }
     }
 
@@ -2330,7 +2356,7 @@ private:
     entt::entity m_Selected = entt::null;
     std::unordered_map<entt::entity, std::string> m_AddedObjects;
     std::unordered_map<std::string, ecs::TransformAttribute> m_LastSynced;
-    struct MaterialAssetRef { std::string model; std::string mat; std::filesystem::file_time_type time; };
+    struct MaterialAssetRef { std::string model; std::string mat; std::filesystem::file_time_type time; std::filesystem::file_time_type liveTime; bool hadLive = false; };
     std::unordered_map<std::string, MaterialAssetRef> m_MaterialAssets;
     std::unordered_map<entt::entity, ecs::TransformAttribute> m_PrePlayTransforms;
     std::vector<TransformChange> m_UndoStack;

@@ -100,6 +100,11 @@ static std::filesystem::path ExeDir()
 #endif
 }
 
+static int g_Revision = 0;
+static int g_LastLiveRev = -1;
+static char g_NodeSearch[64] = {};
+static bool g_ClosePrompt = false;
+
 static int AddNode(MaterialGraph& g, MatNodeType type, float x, float y)
 {
     MatNode n;
@@ -151,6 +156,7 @@ int main(int argc, char** argv)
         if (undoStack.size() > 64)
             undoStack.erase(undoStack.begin());
         redoStack.clear();
+        g_Revision++;
     };
     MaterialGraph editSnapshot;
     bool editing = false;
@@ -168,6 +174,7 @@ int main(int argc, char** argv)
                 undoStack.erase(undoStack.begin());
             redoStack.clear();
             editing = false;
+            g_Revision++;
         }
     };
 
@@ -284,6 +291,11 @@ int main(int argc, char** argv)
     while (!glfwWindowShouldClose(window))
     {
         glfwPollEvents();
+        if (glfwWindowShouldClose(window) && !g_ClosePrompt)
+        {
+            g_ClosePrompt = true;
+            glfwSetWindowShouldClose(window, 0);
+        }
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
@@ -312,22 +324,37 @@ int main(int argc, char** argv)
         ImGui::TextDisabled("%s", path.c_str());
         ImGui::SameLine();
         if (ImGui::Button("Save"))
+        {
             SaveToFile(graph, path);
+            std::remove((path + ".live").c_str());
+            g_LastLiveRev = g_Revision;
+        }
         ImGui::SameLine();
         if (ImGui::Button("Add Node"))
             ImGui::OpenPopup("AddNodeMenu");
         if (ImGui::BeginPopup("AddNodeMenu"))
         {
-            if (ImGui::MenuItem("Texture")) { pushUndo(); AddNode(graph, MatNodeType::Texture, 100, 100); }
-            if (ImGui::MenuItem("Color")) { pushUndo(); AddNode(graph, MatNodeType::Color, 100, 200); }
-            if (ImGui::MenuItem("Float")) { pushUndo(); AddNode(graph, MatNodeType::Float, 100, 300); }
-            if (ImGui::MenuItem("Math")) { pushUndo(); AddNode(graph, MatNodeType::Math, 100, 400); }
-            if (ImGui::MenuItem("Output")) { pushUndo(); AddNode(graph, MatNodeType::Output, 400, 100); }
+            ImGui::PushItemWidth(160);
+            ImGui::InputTextWithHint("##search", "Search nodes...", g_NodeSearch, sizeof(g_NodeSearch));
+            ImGui::PopItemWidth();
+            ImGui::Separator();
+            const char* names[] = { "Texture", "Color", "Float", "Math", "Output", "Split", "Combine", "OneMinus", "Clamp" };
+            const MatNodeType types[] = { MatNodeType::Texture, MatNodeType::Color, MatNodeType::Float, MatNodeType::Math, MatNodeType::Output, MatNodeType::Split, MatNodeType::Combine, MatNodeType::OneMinus, MatNodeType::Clamp };
+            for (int i = 0; i < 9; i++)
+            {
+                if (g_NodeSearch[0] && !strstr(names[i], g_NodeSearch))
+                    continue;
+                if (ImGui::MenuItem(names[i]))
+                {
+                    pushUndo();
+                    AddNode(graph, types[i], 100, 100 + i * 60);
+                }
+            }
             ImGui::EndPopup();
         }
         ImGui::Separator();
 
-        ImGui::BeginChild("PreviewPane", ImVec2(280, 0), true);
+        ImGui::BeginChild("PreviewPane", ImVec2(340, 0), true);
         ImGui::TextDisabled("Material preview");
         {
             const MatPBR pv = EvaluatePBR(graph);
@@ -335,10 +362,10 @@ int main(int argc, char** argv)
             if (pv.baseColor.tex && !pv.baseColor.texture.empty())
                 th = GetThumb((rootDir / pv.baseColor.texture).generic_string());
             if (th)
-                ImGui::Image((ImTextureID)(intptr_t)th, ImVec2(128, 128));
+                ImGui::Image((ImTextureID)(intptr_t)th, ImVec2(220, 220));
             else
                 ImGui::ColorButton("##flat", ImVec4(pv.baseColor.color.x, pv.baseColor.color.y, pv.baseColor.color.z, 1.f),
-                    ImGuiColorEditFlags_NoTooltip, ImVec2(128, 128));
+                    ImGuiColorEditFlags_NoTooltip, ImVec2(220, 220));
             ImGui::Text("rough %.2f  metal %.2f", pv.roughness, pv.metalness);
         }
         ImGui::EndChild();
@@ -348,7 +375,7 @@ int main(int argc, char** argv)
         for (auto& n : graph.nodes)
         {
             ed::BeginNode(ed::NodeId(n.id));
-            const char* typeName[] = { "Texture", "Color", "Float", "Math", "Output" };
+            const char* typeName[] = { "Texture", "Color", "Float", "Math", "Output", "Split", "Combine", "OneMinus", "Clamp" };
             ImGui::Text("%s #%d", typeName[int(n.type)], n.id);
             {
                 const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -421,6 +448,65 @@ int main(int argc, char** argv)
                 ImGui::Combo("##op", &n.op, ops, 4);
                 trackEdit();
                 ImGui::PopItemWidth();
+            }
+            else if (n.type == MatNodeType::Split)
+            {
+                ed::BeginPin(InPin(n.id, 0), ed::PinKind::Input);
+                ImGui::Dummy(ImVec2(12, 12));
+                ed::EndPin();
+                ImGui::SameLine();
+                ImGui::Text("RGB");
+                ImGui::Text("R");
+                ImGui::SameLine();
+                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
+                ImGui::Dummy(ImVec2(12, 12));
+                ed::EndPin();
+                ImGui::Text("G");
+                ImGui::SameLine();
+                ed::BeginPin(OutPin(n.id, 1), ed::PinKind::Output);
+                ImGui::Dummy(ImVec2(12, 12));
+                ed::EndPin();
+                ImGui::Text("B");
+                ImGui::SameLine();
+                ed::BeginPin(OutPin(n.id, 2), ed::PinKind::Output);
+                ImGui::Dummy(ImVec2(12, 12));
+                ed::EndPin();
+            }
+            else if (n.type == MatNodeType::Combine)
+            {
+                ed::BeginPin(InPin(n.id, 0), ed::PinKind::Input);
+                ImGui::Dummy(ImVec2(12, 12));
+                ed::EndPin();
+                ImGui::SameLine();
+                ImGui::Text("R");
+                ed::BeginPin(InPin(n.id, 1), ed::PinKind::Input);
+                ImGui::Dummy(ImVec2(12, 12));
+                ed::EndPin();
+                ImGui::SameLine();
+                ImGui::Text("G");
+                ed::BeginPin(InPin(n.id, 2), ed::PinKind::Input);
+                ImGui::Dummy(ImVec2(12, 12));
+                ed::EndPin();
+                ImGui::SameLine();
+                ImGui::Text("B");
+                ImGui::Text("RGB");
+                ImGui::SameLine();
+                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
+                ImGui::Dummy(ImVec2(12, 12));
+                ed::EndPin();
+            }
+            else if (n.type == MatNodeType::OneMinus || n.type == MatNodeType::Clamp)
+            {
+                ed::BeginPin(InPin(n.id, 0), ed::PinKind::Input);
+                ImGui::Dummy(ImVec2(12, 12));
+                ed::EndPin();
+                ImGui::SameLine();
+                ImGui::Text("X");
+                ImGui::Text(n.type == MatNodeType::OneMinus ? "1-X" : "clamp");
+                ImGui::SameLine();
+                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
+                ImGui::Dummy(ImVec2(12, 12));
+                ed::EndPin();
             }
             else if (n.type == MatNodeType::Output)
             {
@@ -597,6 +683,36 @@ int main(int argc, char** argv)
         }
         ImGui::End();
 
+        if (g_ClosePrompt)
+            ImGui::OpenPopup("Unsaved changes");
+        if (ImGui::BeginPopupModal("Unsaved changes", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+        {
+            ImGui::Text("Keep changes to this material?");
+            if (ImGui::Button("Keep", ImVec2(120, 0)))
+            {
+                SaveToFile(graph, path);
+                std::remove((path + ".live").c_str());
+                g_ClosePrompt = false;
+                glfwSetWindowShouldClose(window, 1);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Discard", ImVec2(120, 0)))
+            {
+                std::remove((path + ".live").c_str());
+                g_ClosePrompt = false;
+                glfwSetWindowShouldClose(window, 1);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel", ImVec2(120, 0)))
+                g_ClosePrompt = false;
+            ImGui::EndPopup();
+        }
+        if (g_Revision != g_LastLiveRev)
+        {
+            SaveToFile(graph, path + ".live");
+            g_LastLiveRev = g_Revision;
+        }
+
         ImGui::Render();
         int w, h;
         glfwGetFramebufferSize(window, &w, &h);
@@ -607,7 +723,7 @@ int main(int argc, char** argv)
         glfwSwapBuffers(window);
     }
 
-    SaveToFile(graph, path);
+    std::remove((path + ".live").c_str());
     ed::DestroyEditor(ctx);
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();
