@@ -75,6 +75,8 @@ struct FlowVal
     float s = 0.5f;
 };
 
+static bool anyFilter(ImFlow::Pin*, ImFlow::Pin*) { return true; }
+
 static FlowVal ValColor(float r, float g, float b) { FlowVal v; v.r = r; v.g = g; v.b = b; return v; }
 static FlowVal ValScalar(float s) { FlowVal v; v.s = s; v.r = v.g = v.b = s; return v; }
 
@@ -156,8 +158,8 @@ struct MathNode : MatFlowNode
     MathNode()
     {
         type = MatNodeType::Math;
-        a = addIN<FlowVal>("A", ValScalar(0), nullptr);
-        b = addIN<FlowVal>("B", ValScalar(0), nullptr);
+        a = addIN<FlowVal>("A", ValScalar(0), anyFilter);
+        b = addIN<FlowVal>("B", ValScalar(0), anyFilter);
         out = addOUT<FlowVal>("Out");
         ins.push_back(a.get()); ins.push_back(b.get()); outs.push_back(out.get());
         out->behaviour([this]()
@@ -185,7 +187,7 @@ struct SplitNode : MatFlowNode
     SplitNode()
     {
         type = MatNodeType::Split;
-        in = addIN<FlowVal>("RGB", ValColor(1, 1, 1), nullptr);
+        in = addIN<FlowVal>("RGB", ValColor(1, 1, 1), anyFilter);
         r = addOUT<FlowVal>("R"); g = addOUT<FlowVal>("G"); b = addOUT<FlowVal>("B");
         ins.push_back(in.get()); outs.push_back(r.get()); outs.push_back(g.get()); outs.push_back(b.get());
         r->behaviour([this]() { return ValScalar(in->val().r); });
@@ -202,9 +204,9 @@ struct CombineNode : MatFlowNode
     CombineNode()
     {
         type = MatNodeType::Combine;
-        r = addIN<FlowVal>("R", ValScalar(0), nullptr);
-        g = addIN<FlowVal>("G", ValScalar(0), nullptr);
-        b = addIN<FlowVal>("B", ValScalar(0), nullptr);
+        r = addIN<FlowVal>("R", ValScalar(0), anyFilter);
+        g = addIN<FlowVal>("G", ValScalar(0), anyFilter);
+        b = addIN<FlowVal>("B", ValScalar(0), anyFilter);
         out = addOUT<FlowVal>("RGB");
         ins.push_back(r.get()); ins.push_back(g.get()); ins.push_back(b.get()); outs.push_back(out.get());
         out->behaviour([this]() { return ValColor(r->val().s, g->val().s, b->val().s); });
@@ -219,7 +221,7 @@ struct UnaryNode : MatFlowNode
     explicit UnaryNode(MatNodeType t)
     {
         type = t;
-        in = addIN<FlowVal>("X", ValScalar(0), nullptr);
+        in = addIN<FlowVal>("X", ValScalar(0), anyFilter);
         out = addOUT<FlowVal>(t == MatNodeType::OneMinus ? "1-X" : "clamp");
         ins.push_back(in.get()); outs.push_back(out.get());
         out->behaviour([this]()
@@ -240,11 +242,11 @@ struct OutputNode : MatFlowNode
     OutputNode()
     {
         type = MatNodeType::Output;
-        base = addIN<FlowVal>("BaseColor", ValColor(1, 1, 1), nullptr);
-        rough = addIN<FlowVal>("Roughness", ValScalar(0.5f), nullptr);
-        metal = addIN<FlowVal>("Metalness", ValScalar(0.f), nullptr);
-        normal = addIN<FlowVal>("Normal", FlowVal{}, nullptr);
-        emissive = addIN<FlowVal>("Emissive", ValColor(0, 0, 0), nullptr);
+        base = addIN<FlowVal>("BaseColor", ValColor(1, 1, 1), anyFilter);
+        rough = addIN<FlowVal>("Roughness", ValScalar(0.5f), anyFilter);
+        metal = addIN<FlowVal>("Metalness", ValScalar(0.f), anyFilter);
+        normal = addIN<FlowVal>("Normal", FlowVal{}, anyFilter);
+        emissive = addIN<FlowVal>("Emissive", ValColor(0, 0, 0), anyFilter);
         ins.push_back(base.get()); ins.push_back(rough.get()); ins.push_back(metal.get()); ins.push_back(normal.get()); ins.push_back(emissive.get());
     }
     void draw() override
