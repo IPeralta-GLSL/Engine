@@ -100,160 +100,6 @@ static std::filesystem::path ExeDir()
 #endif
 }
 
-static ImVec2 g_PreviewMin(0, 0), g_PreviewMax(0, 0);
-static std::unordered_map<int, std::pair<ImVec2, int>> g_Pins;
-static int g_DragFromPin = -1;
-static int g_HoverLink = -1;
-
-struct SpherePreview
-{
-    GLuint prog = 0, vao = 0, vbo = 0, ibo = 0;
-    int indexCount = 0;
-    GLint uMVP = -1, uModel = -1, uParams = -1, uTex = -1;
-    bool ok = false;
-
-    void Init()
-    {
-        const char* vs =
-            "#version 150\n"
-            "in vec3 aPos; in vec3 aNormal; in vec2 aUV;\n"
-            "uniform mat4 uMVP; uniform mat4 uModel;\n"
-            "out vec3 vN; out vec2 vUV; out vec3 vP;\n"
-            "void main(){ gl_Position=uMVP*vec4(aPos,1.0); vN=mat3(uModel)*aNormal; vUV=aUV; vP=(uModel*vec4(aPos,1.0)).xyz; }\n";
-        const char* fs =
-            "#version 150\n"
-            "in vec3 vN; in vec2 vUV; in vec3 vP;\n"
-            "uniform mat4 uParams; uniform sampler2D uTex;\n"
-            "out vec4 frag;\n"
-            "void main(){\n"
-            "  vec3 base=uParams[0].rgb; float rough=uParams[0].a;\n"
-            "  vec3 L=normalize(uParams[1].rgb); float useTex=uParams[1].a;\n"
-            "  if(useTex>0.5) base*=texture(uTex,vUV).rgb;\n"
-            "  vec3 N=normalize(vN); vec3 V=normalize(-vP);\n"
-            "  float diff=max(dot(N,L),0.0);\n"
-            "  vec3 H=normalize(L+V);\n"
-            "  float shin=mix(128.0,4.0,rough);\n"
-            "  float spec=pow(max(dot(N,H),0.0),shin)*(1.0-rough);\n"
-            "  frag=vec4(base*(0.15+diff*0.9)+vec3(spec),1.0);\n"
-            "}\n";
-        GLuint v = glCreateShader(GL_VERTEX_SHADER);
-        glShaderSource(v, 1, &vs, nullptr);
-        glCompileShader(v);
-        GLuint f = glCreateShader(GL_FRAGMENT_SHADER);
-        glShaderSource(f, 1, &fs, nullptr);
-        glCompileShader(f);
-        prog = glCreateProgram();
-        glAttachShader(prog, v);
-        glAttachShader(prog, f);
-        glLinkProgram(prog);
-        glDeleteShader(v);
-        glDeleteShader(f);
-        GLint linked = 0;
-        glGetProgramiv(prog, GL_LINK_STATUS, &linked);
-        if (!linked)
-            return;
-        uMVP = glGetUniformLocation(prog, "uMVP");
-        uModel = glGetUniformLocation(prog, "uModel");
-        uParams = glGetUniformLocation(prog, "uParams");
-        uTex = glGetUniformLocation(prog, "uTex");
-
-        std::vector<float> verts;
-        std::vector<unsigned int> idx;
-        const int seg = 48, rings = 24;
-        for (int r = 0; r <= rings; r++)
-        {
-            const float phi = 3.14159265f * r / rings;
-            for (int s = 0; s <= seg; s++)
-            {
-                const float theta = 2.f * 3.14159265f * s / seg;
-                const float x = sinf(phi) * cosf(theta), y = cosf(phi), z = sinf(phi) * sinf(theta);
-                verts.push_back(x); verts.push_back(y); verts.push_back(z);
-                verts.push_back(x); verts.push_back(y); verts.push_back(z);
-                verts.push_back(float(s) / seg); verts.push_back(float(r) / rings);
-            }
-        }
-        for (int r = 0; r < rings; r++)
-            for (int s = 0; s < seg; s++)
-            {
-                const unsigned int a = r * (seg + 1) + s, b = a + seg + 1;
-                idx.push_back(a); idx.push_back(b); idx.push_back(a + 1);
-                idx.push_back(a + 1); idx.push_back(b); idx.push_back(b + 1);
-            }
-        indexCount = int(idx.size());
-        glGenVertexArrays(1, &vao);
-        glBindVertexArray(vao);
-        glGenBuffers(1, &vbo);
-        glBindBuffer(GL_ARRAY_BUFFER, vbo);
-        glBufferData(GL_ARRAY_BUFFER, verts.size() * sizeof(float), verts.data(), GL_STATIC_DRAW);
-        glGenBuffers(1, &ibo);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, idx.size() * sizeof(unsigned int), idx.data(), GL_STATIC_DRAW);
-        glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (void*)0);
-        glEnableVertexAttribArray(1);
-        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (void*)(3 * sizeof(float)));
-        glEnableVertexAttribArray(2);
-        glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 8 * sizeof(float), (void*)(6 * sizeof(float)));
-        glBindVertexArray(0);
-        ok = true;
-    }
-
-    void Render(const ImVec2& mn, const ImVec2& mx, const dm::float3& base, float rough, GLuint tex, bool useTex, float time)
-    {
-        if (!ok || mx.x <= mn.x || mx.y <= mn.y)
-            return;
-        const int x = int(mn.x), y = int(mn.y), w = int(mx.x - mn.x), h = int(mx.y - mn.y);
-        glViewport(x, y, w, h);
-        glScissor(x, y, w, h);
-        glEnable(GL_SCISSOR_TEST);
-        glEnable(GL_DEPTH_TEST);
-        glClearColor(0.086f, 0.090f, 0.098f, 1.f);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-
-        const float c = cosf(time * 0.5f), s = sinf(time * 0.5f);
-        dm::float4x4 model = dm::float4x4(
-            dm::float4(c, 0, -s, 0),
-            dm::float4(0, 1, 0, 0),
-            dm::float4(s, 0, c, 0),
-            dm::float4(0, 0, 0, 1));
-        dm::float4x4 view = dm::float4x4(
-            dm::float4(1, 0, 0, 0),
-            dm::float4(0, 1, 0, 0),
-            dm::float4(0, 0, 1, 0),
-            dm::float4(0, 0, -3.2f, 1));
-        const float fov = 45.f * 3.14159265f / 180.f;
-        const float ff = 1.f / tanf(fov * 0.5f);
-        const float near = 0.1f, far = 100.f;
-        dm::float4x4 proj = dm::float4x4(
-            dm::float4(ff, 0, 0, 0),
-            dm::float4(0, ff, 0, 0),
-            dm::float4(0, 0, (far + near) / (near - far), -1),
-            dm::float4(0, 0, 2 * far * near / (near - far), 0));
-        const dm::float4x4 mvp = model * view * proj;
-
-        glUseProgram(prog);
-        glUniformMatrix4fv(uMVP, 1, GL_TRUE, &mvp[0][0]);
-        glUniformMatrix4fv(uModel, 1, GL_TRUE, &model[0][0]);
-        dm::float4x4 params = dm::float4x4(
-            dm::float4(base.x, base.y, base.z, rough),
-            dm::float4(0.5f, 0.8f, 0.6f, useTex ? 1.f : 0.f),
-            dm::float4(0, 0, 0, 0),
-            dm::float4(0, 0, 0, 1));
-        glUniformMatrix4fv(uParams, 1, GL_TRUE, &params[0][0]);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, tex);
-        glUniform1i(uTex, 0);
-        glBindVertexArray(vao);
-        glDrawElements(GL_TRIANGLES, indexCount, GL_UNSIGNED_INT, nullptr);
-        glBindVertexArray(0);
-        glUseProgram(0);
-        glDisable(GL_DEPTH_TEST);
-        glDisable(GL_SCISSOR_TEST);
-    }
-};
-
-static SpherePreview g_Sphere;
-
 static int AddNode(MaterialGraph& g, MatNodeType type, float x, float y)
 {
     MatNode n;
@@ -410,7 +256,6 @@ int main(int argc, char** argv)
     ApplyTheme();
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init("#version 150");
-    g_Sphere.Init();
 
     ed::Config config;
     config.SettingsFile = nullptr;
@@ -482,18 +327,24 @@ int main(int argc, char** argv)
         }
         ImGui::Separator();
 
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
-        ImGui::BeginChild("PreviewPane", ImVec2(280, 0), false);
-        ImGui::Dummy(ImVec2(256, 256));
-        g_PreviewMin = ImGui::GetItemRectMin();
-        g_PreviewMax = ImGui::GetItemRectMax();
+        ImGui::BeginChild("PreviewPane", ImVec2(280, 0), true);
         ImGui::TextDisabled("Material preview");
+        {
+            const MatPBR pv = EvaluatePBR(graph);
+            GLuint th = 0;
+            if (pv.baseColor.tex && !pv.baseColor.texture.empty())
+                th = GetThumb((rootDir / pv.baseColor.texture).generic_string());
+            if (th)
+                ImGui::Image((ImTextureID)(intptr_t)th, ImVec2(128, 128));
+            else
+                ImGui::ColorButton("##flat", ImVec4(pv.baseColor.color.x, pv.baseColor.color.y, pv.baseColor.color.z, 1.f),
+                    ImGuiColorEditFlags_NoTooltip, ImVec2(128, 128));
+            ImGui::Text("rough %.2f  metal %.2f", pv.roughness, pv.metalness);
+        }
         ImGui::EndChild();
-        ImGui::PopStyleColor();
         ImGui::SameLine();
 
         ed::Begin("NodeCanvas");
-        g_Pins.clear();
         for (auto& n : graph.nodes)
         {
             ed::BeginNode(ed::NodeId(n.id));
@@ -508,6 +359,10 @@ int main(int argc, char** argv)
             if (n.type == MatNodeType::Texture)
             {
                 ImGui::Text("RGBA");
+                ImGui::SameLine();
+                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
+                ImGui::Dummy(ImVec2(12, 12));
+                ed::EndPin();
                 char buf[512];
                 snprintf(buf, sizeof(buf), "%s", n.texture.c_str());
                 ImGui::PushItemWidth(160);
@@ -525,12 +380,20 @@ int main(int argc, char** argv)
             else if (n.type == MatNodeType::Color)
             {
                 ImGui::Text("RGB");
+                ImGui::SameLine();
+                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
+                ImGui::Dummy(ImVec2(12, 12));
+                ed::EndPin();
                 ImGui::ColorEdit4("##col", &n.color.x, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar);
                 trackEdit();
             }
             else if (n.type == MatNodeType::Float)
             {
                 ImGui::Text("Value");
+                ImGui::SameLine();
+                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
+                ImGui::Dummy(ImVec2(12, 12));
+                ed::EndPin();
                 ImGui::PushItemWidth(120);
                 ImGui::DragFloat("##val", &n.value, 0.01f, 0.f, 1.f);
                 trackEdit();
@@ -538,9 +401,21 @@ int main(int argc, char** argv)
             }
             else if (n.type == MatNodeType::Math)
             {
+                ed::BeginPin(InPin(n.id, 0), ed::PinKind::Input);
+                ImGui::Dummy(ImVec2(12, 12));
+                ed::EndPin();
+                ImGui::SameLine();
                 ImGui::Text("A");
+                ed::BeginPin(InPin(n.id, 1), ed::PinKind::Input);
+                ImGui::Dummy(ImVec2(12, 12));
+                ed::EndPin();
+                ImGui::SameLine();
                 ImGui::Text("B");
                 ImGui::Text("Out");
+                ImGui::SameLine();
+                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
+                ImGui::Dummy(ImVec2(12, 12));
+                ed::EndPin();
                 const char* ops[] = { "Add", "Multiply", "Lerp", "Power" };
                 ImGui::PushItemWidth(110);
                 ImGui::Combo("##op", &n.op, ops, 4);
@@ -552,6 +427,10 @@ int main(int argc, char** argv)
                 const char* ins[] = { "BaseColor", "Roughness", "Metalness", "Normal", "Emissive" };
                 for (int i = 0; i < 5; i++)
                 {
+                    ed::BeginPin(InPin(n.id, i), ed::PinKind::Input);
+                    ImGui::Dummy(ImVec2(12, 12));
+                    ed::EndPin();
+                    ImGui::SameLine();
                     ImGui::Text("%s", ins[i]);
                     bool connected = false;
                     for (const auto& l : graph.links)
@@ -577,22 +456,13 @@ int main(int argc, char** argv)
                 }
             }
             ed::EndNode();
-            {
-                const ImVec2 nmin = ImGui::GetItemRectMin(), nmax = ImGui::GetItemRectMax();
-                const float H = nmax.y - nmin.y;
-                int nIn = 0, nOut = 0;
-                if (n.type == MatNodeType::Math) { nIn = 2; nOut = 1; }
-                else if (n.type == MatNodeType::Output) nIn = 5;
-                else nOut = 1;
-                for (int i = 0; i < nIn; i++)
-                    g_Pins[int(InPin(n.id, i).Get())] = { ImVec2(nmin.x, nmin.y + (i + 1) * H / (nIn + 1)), 0 };
-                for (int i = 0; i < nOut; i++)
-                    g_Pins[int(OutPin(n.id, i).Get())] = { ImVec2(nmax.x, nmin.y + (i + 1) * H / (nOut + 1)), 1 };
-            }
             const ImVec2 pos = ed::GetNodePosition(ed::NodeId(n.id));
             n.x = pos.x;
             n.y = pos.y;
         }
+        for (const auto& l : graph.links)
+            ed::Link(ed::LinkId(l.id), OutPin(l.fromNode, l.fromPin), InPin(l.toNode, l.toPin), ImVec4(0.260f, 0.720f, 0.350f, 1.f), 2.f);
+
         if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C))
         {
             std::vector<int> ids;
@@ -616,13 +486,13 @@ int main(int argc, char** argv)
         }
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Right))
         {
-            const int hovLink = g_HoverLink;
+            const ed::LinkId hovLink = ed::GetHoveredLink();
             const ed::NodeId hov = ed::GetHoveredNode();
-            if (hovLink >= 0)
+            if (hovLink.Get())
             {
                 pushUndo();
                 graph.links.erase(std::remove_if(graph.links.begin(), graph.links.end(),
-                    [&](const MatLink& l) { return l.id == hovLink; }), graph.links.end());
+                    [&](const MatLink& l) { return l.id == int(hovLink.Get()); }), graph.links.end());
             }
             else if (hov.Get())
             {
@@ -633,6 +503,39 @@ int main(int argc, char** argv)
                 openAddCtx = true;
         }
 
+        ed::PinId startId = 0, endId = 0;
+        if (ed::QueryNewLink(&startId, &endId))
+        {
+            int s = int(startId.Get());
+            int e = int(endId.Get());
+            if (s % 100 >= 50 && e % 100 < 50)
+                std::swap(s, e);
+            const int fn = s / 100, fp = s % 100, tn = e / 100, tp = (e % 100) - 50;
+            if (s % 100 < 50 && e % 100 >= 50 && fn != tn)
+            {
+                pushUndo();
+                graph.links.erase(std::remove_if(graph.links.begin(), graph.links.end(),
+                    [&](const MatLink& l) { return l.toNode == tn && l.toPin == tp; }), graph.links.end());
+                MatLink l;
+                l.id = graph.nextId++;
+                l.fromNode = fn;
+                l.fromPin = fp;
+                l.toNode = tn;
+                l.toPin = tp;
+                graph.links.push_back(l);
+                ed::AcceptNewItem();
+            }
+            else
+                ed::RejectNewItem();
+        }
+        ed::LinkId deletedLink = 0;
+        if (ed::QueryDeletedLink(&deletedLink))
+        {
+            pushUndo();
+            graph.links.erase(std::remove_if(graph.links.begin(), graph.links.end(),
+                [&](const MatLink& l) { return l.id == int(deletedLink.Get()); }), graph.links.end());
+            ed::AcceptNewItem();
+        }
         ed::NodeId deletedNode = 0;
         if (ed::QueryDeletedNode(&deletedNode))
         {
@@ -645,95 +548,6 @@ int main(int argc, char** argv)
             ed::AcceptNewItem();
         }
         ed::End();
-
-        {
-            ImDrawList* dl = ImGui::GetForegroundDrawList();
-            const ImVec2 mouse = ImGui::GetIO().MousePos;
-            auto socketAt = [&](const ImVec2& p) -> int
-            {
-                for (const auto& kv : g_Pins)
-                    if (std::abs(p.x - kv.second.first.x) < 9.f && std::abs(p.y - kv.second.first.y) < 9.f)
-                        return kv.first;
-                return -1;
-            };
-            auto bezier = [&](const ImVec2& a, const ImVec2& b, float t) -> ImVec2
-            {
-                const float dx = std::max(40.f, std::abs(b.x - a.x) * 0.5f);
-                const ImVec2 c1(a.x + dx, a.y), c2(b.x - dx, b.y);
-                const float u = 1.f - t;
-                return ImVec2(
-                    u*u*u*a.x + 3*u*u*t*c1.x + 3*u*t*t*c2.x + t*t*t*b.x,
-                    u*u*u*a.y + 3*u*u*t*c1.y + 3*u*t*t*c2.y + t*t*t*b.y);
-            };
-            g_HoverLink = -1;
-            for (const auto& l : graph.links)
-            {
-                const auto fo = g_Pins.find(int(OutPin(l.fromNode, l.fromPin).Get()));
-                const auto fi = g_Pins.find(int(InPin(l.toNode, l.toPin).Get()));
-                if (fo == g_Pins.end() || fi == g_Pins.end())
-                    continue;
-                const ImVec2 a = fo->second.first, b = fi->second.first;
-                bool hov = false;
-                for (int i = 0; i <= 20; i++)
-                {
-                    const ImVec2 p = bezier(a, b, i / 20.f);
-                    if (std::abs(p.x - mouse.x) < 6 && std::abs(p.y - mouse.y) < 6)
-                    {
-                        hov = true;
-                        break;
-                    }
-                }
-                if (hov)
-                    g_HoverLink = l.id;
-                dl->AddBezierCubic(a, ImVec2(a.x + 50, a.y), ImVec2(b.x - 50, b.y), b,
-                    hov ? IM_COL32(255, 200, 60, 255) : IM_COL32(60, 255, 120, 220), hov ? 3.f : 2.f, 24);
-            }
-            for (const auto& kv : g_Pins)
-            {
-                const bool hov = socketAt(mouse) == kv.first;
-                const ImU32 col = kv.second.second == 1 ? IM_COL32(60, 255, 120, 255) : IM_COL32(120, 180, 255, 255);
-                dl->AddCircleFilled(kv.second.first, hov ? 7.f : 5.f, col, 16);
-                dl->AddCircle(kv.second.first, hov ? 7.f : 5.f, IM_COL32(20, 24, 28, 255), 16, 1.5f);
-            }
-            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
-            {
-                const int p = socketAt(mouse);
-                if (p >= 0)
-                    g_DragFromPin = p;
-            }
-            if (g_DragFromPin >= 0 && ImGui::IsMouseDown(ImGuiMouseButton_Left))
-            {
-                const auto it = g_Pins.find(g_DragFromPin);
-                if (it != g_Pins.end())
-                    dl->AddBezierCubic(it->second.first, ImVec2(it->second.first.x + 50, it->second.first.y),
-                        ImVec2(mouse.x - 50, mouse.y), mouse, IM_COL32(255, 255, 255, 200), 2.f, 24);
-            }
-            if (g_DragFromPin >= 0 && ImGui::IsMouseReleased(ImGuiMouseButton_Left))
-            {
-                const int a = g_DragFromPin;
-                g_DragFromPin = -1;
-                const int b = socketAt(mouse);
-                if (b >= 0 && b != a && g_Pins[a].second != g_Pins[b].second)
-                {
-                    const int out = g_Pins[a].second == 1 ? a : b;
-                    const int in = g_Pins[a].second == 1 ? b : a;
-                    const int fn = out / 100, fp = out % 100, tn = in / 100, tp = (in % 100) - 50;
-                    if (fn != tn)
-                    {
-                        pushUndo();
-                        graph.links.erase(std::remove_if(graph.links.begin(), graph.links.end(),
-                            [&](const MatLink& l) { return l.toNode == tn && l.toPin == tp; }), graph.links.end());
-                        MatLink l;
-                        l.id = graph.nextId++;
-                        l.fromNode = fn;
-                        l.fromPin = fp;
-                        l.toNode = tn;
-                        l.toPin = tp;
-                        graph.links.push_back(l);
-                    }
-                }
-            }
-        }
 
         if (openAddCtx)
         {
@@ -788,18 +602,8 @@ int main(int argc, char** argv)
         glfwGetFramebufferSize(window, &w, &h);
         glViewport(0, 0, w, h);
         glClearColor(0.086f, 0.090f, 0.098f, 1.f);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-        {
-            GLuint tex = 0;
-            bool useTex = false;
-            if (p.baseColor.tex && !p.baseColor.texture.empty())
-            {
-                tex = GetThumb((rootDir / p.baseColor.texture).generic_string());
-                useTex = tex != 0;
-            }
-            g_Sphere.Render(g_PreviewMin, g_PreviewMax, p.baseColor.color, p.roughness, tex, useTex, (float)glfwGetTime());
-        }
         glfwSwapBuffers(window);
     }
 
