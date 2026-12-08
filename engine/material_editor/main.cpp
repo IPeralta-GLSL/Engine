@@ -7,10 +7,15 @@
 
 #include <donut/engine/MaterialGraph.h>
 
+#define STB_IMAGE_IMPLEMENTATION
+#include <stb_image.h>
+
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 
 #ifndef _WIN32
 #include <unistd.h>
@@ -52,6 +57,42 @@ static void ApplyTheme()
     c[ImGuiCol_SliderGrabActive] = green;
 }
 
+static std::unordered_map<std::string, GLuint> g_ThumbCache;
+
+static GLuint GetThumb(const std::string& full)
+{
+    auto it = g_ThumbCache.find(full);
+    if (it != g_ThumbCache.end())
+        return it->second;
+    int w = 0, h = 0, comp = 0;
+    unsigned char* data = stbi_load(full.c_str(), &w, &h, &comp, 4);
+    if (!data)
+    {
+        g_ThumbCache[full] = 0;
+        return 0;
+    }
+    GLuint tex = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    stbi_image_free(data);
+    g_ThumbCache[full] = tex;
+    return tex;
+}
+
+static std::filesystem::path ExeDir()
+{
+#ifndef _WIN32
+    return std::filesystem::canonical("/proc/self/exe").parent_path();
+#else
+    char buf[MAX_PATH] = {};
+    GetModuleFileNameA(nullptr, buf, MAX_PATH);
+    return std::filesystem::path(buf).parent_path();
+#endif
+}
+
 static int AddNode(MaterialGraph& g, MatNodeType type, float x, float y)
 {
     MatNode n;
@@ -76,6 +117,7 @@ static void SaveToFile(const MaterialGraph& g, const std::string& path)
 int main(int argc, char** argv)
 {
     const std::string path = argc > 1 ? argv[1] : "material.material";
+    const std::filesystem::path rootDir = ExeDir().parent_path();
     MaterialGraph graph;
     {
         std::ifstream in(path);
@@ -224,7 +266,12 @@ int main(int argc, char** argv)
             ed::BeginNode(ed::NodeId(n.id));
             const char* typeName[] = { "Texture", "Color", "Float", "Math", "Output" };
             ImGui::Text("%s #%d", typeName[int(n.type)], n.id);
-            ImGui::Separator();
+            {
+                const ImVec2 p = ImGui::GetCursorScreenPos();
+                const float w = 150.f;
+                ImGui::GetWindowDrawList()->AddLine(ImVec2(p.x, p.y + 1), ImVec2(p.x + w, p.y + 1), IM_COL32(60, 255, 120, 120), 1.f);
+                ImGui::Dummy(ImVec2(w, 3));
+            }
             if (n.type == MatNodeType::Texture)
             {
                 ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
@@ -237,6 +284,12 @@ int main(int argc, char** argv)
                     n.texture = buf;
                 trackEdit();
                 ImGui::PopItemWidth();
+                if (!n.texture.empty())
+                {
+                    const GLuint thumb = GetThumb((rootDir / n.texture).generic_string());
+                    if (thumb)
+                        ImGui::Image((ImTextureID)(intptr_t)thumb, ImVec2(64, 64));
+                }
             }
             else if (n.type == MatNodeType::Color)
             {

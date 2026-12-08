@@ -16,6 +16,7 @@ target_include_directories(material_editor PRIVATE
     ${imgui_dir}
     ${imgui_dir}/backends
     ${ne_dir}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../Donut-Samples/donut/thirdparty/stb
     ${CMAKE_CURRENT_SOURCE_DIR}/../../Donut-Samples/donut/include)
 
 target_link_libraries(material_editor imgui glfw OpenGL::GL jsoncpp_static)
