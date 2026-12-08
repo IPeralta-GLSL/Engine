@@ -32,6 +32,33 @@ static int g_LastLiveRev = -1;
 static char g_NodeSearch[64] = {};
 static bool g_ClosePrompt = false;
 
+static void ApplyTheme()
+{
+    ImGuiStyle& style = ImGui::GetStyle();
+    style.WindowRounding = 4.f;
+    style.FrameRounding = 3.f;
+    const ImVec4 bg = ImVec4(0.086f, 0.090f, 0.098f, 1.f);
+    const ImVec4 green = ImVec4(0.260f, 0.720f, 0.350f, 1.f);
+    const ImVec4 greenDim = ImVec4(0.160f, 0.400f, 0.220f, 1.f);
+    ImVec4* c = style.Colors;
+    c[ImGuiCol_Text] = ImVec4(0.92f, 0.93f, 0.94f, 1.f);
+    c[ImGuiCol_TextDisabled] = ImVec4(0.50f, 0.52f, 0.54f, 1.f);
+    c[ImGuiCol_WindowBg] = bg;
+    c[ImGuiCol_ChildBg] = bg;
+    c[ImGuiCol_PopupBg] = ImVec4(0.130f, 0.137f, 0.148f, 1.f);
+    c[ImGuiCol_Border] = ImVec4(0.22f, 0.24f, 0.26f, 1.f);
+    c[ImGuiCol_FrameBg] = ImVec4(0.160f, 0.170f, 0.182f, 1.f);
+    c[ImGuiCol_Button] = greenDim;
+    c[ImGuiCol_ButtonHovered] = green;
+    c[ImGuiCol_ButtonActive] = ImVec4(0.300f, 0.800f, 0.400f, 1.f);
+    c[ImGuiCol_Header] = greenDim;
+    c[ImGuiCol_HeaderHovered] = green;
+    c[ImGuiCol_TitleBgActive] = greenDim;
+    c[ImGuiCol_CheckMark] = green;
+    c[ImGuiCol_SliderGrab] = greenDim;
+    c[ImGuiCol_SliderGrabActive] = green;
+}
+
 static std::filesystem::path ExeDir()
 {
 #ifndef _WIN32
@@ -339,11 +366,18 @@ int main(int argc, char** argv)
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr;
-    ImGui::StyleColorsDark();
+    ApplyTheme();
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init("#version 150");
 
     ImFlow::ImNodeFlow flow("MaterialGraph");
+    flow.getStyle().colors.background = IM_COL32(22, 23, 25, 255);
+    flow.getStyle().colors.grid = IM_COL32(60, 255, 120, 22);
+    flow.getStyle().colors.subGrid = IM_COL32(60, 255, 120, 8);
+    auto nodeStyle = std::make_shared<ImFlow::NodeStyle>(IM_COL32(41, 82, 48, 255), ImColor(233, 241, 244, 255), 4.f);
+    nodeStyle->bg = IM_COL32(33, 36, 40, 255);
+    nodeStyle->border_color = IM_COL32(60, 255, 120, 90);
+    nodeStyle->border_selected_color = IM_COL32(60, 255, 120, 230);
 
     MaterialGraph initial;
     {
@@ -380,6 +414,8 @@ int main(int argc, char** argv)
             mn->value = src->value;
             mn->op = src->op;
         }
+        if (mn)
+            mn->setStyle(nodeStyle);
         return mn;
     };
 
@@ -395,6 +431,64 @@ int main(int argc, char** argv)
     }
     if (initial.nodes.empty())
         flow.addNode<OutputNode>(ImVec2(400, 100));
+
+    std::vector<MaterialGraph> undoStack, redoStack;
+    auto reloadFlow = [&](const MaterialGraph& g)
+    {
+        for (auto& [uid, node] : flow.getNodes())
+        {
+            auto* mn = dynamic_cast<MatFlowNode*>(node.get());
+            if (!mn) continue;
+            for (auto* p : mn->ins) p->deleteLink();
+            for (auto* p : mn->outs) p->deleteLink();
+        }
+        flow.getNodes().clear();
+        std::unordered_map<int, MatFlowNode*> map;
+        for (const auto& n : g.nodes)
+            map[n.id] = addNodeByType(n.type, ImVec2(n.x, n.y), &n);
+        for (const auto& l : g.links)
+        {
+            auto* fn = map.count(l.fromNode) ? map[l.fromNode] : nullptr;
+            auto* tn = map.count(l.toNode) ? map[l.toNode] : nullptr;
+            if (fn && tn && l.fromPin < (int)fn->outs.size() && l.toPin < (int)tn->ins.size())
+                fn->outs[l.fromPin]->createLink(tn->ins[l.toPin]);
+        }
+    };
+    auto deleteNodeFlow = [&](ImFlow::BaseNode* node)
+    {
+        auto* mn = dynamic_cast<MatFlowNode*>(node);
+        if (!mn) return;
+        for (auto* p : mn->ins) p->deleteLink();
+        for (auto* p : mn->outs) p->deleteLink();
+        flow.getNodes().erase(node->getUID());
+    };
+    flow.rightClickPopUpContent([&](ImFlow::BaseNode* node)
+    {
+        auto* mn = dynamic_cast<MatFlowNode*>(node);
+        if (!mn) return;
+        if (ImGui::MenuItem("Duplicate"))
+        {
+            MatNode src;
+            src.type = mn->type;
+            src.texture = mn->texture;
+            src.color = dm::float4(mn->color[0], mn->color[1], mn->color[2], mn->color[3]);
+            src.value = mn->value;
+            src.op = mn->op;
+            addNodeByType(mn->type, ImVec2(mn->getPos().x + 40, mn->getPos().y + 40), &src);
+            g_Revision++;
+        }
+        if (ImGui::MenuItem("Disconnect All"))
+        {
+            for (auto* p : mn->ins) p->deleteLink();
+            for (auto* p : mn->outs) p->deleteLink();
+            g_Revision++;
+        }
+        if (ImGui::MenuItem("Delete"))
+        {
+            deleteNodeFlow(node);
+            g_Revision++;
+        }
+    });
 
     while (!glfwWindowShouldClose(window))
     {
@@ -461,7 +555,33 @@ int main(int argc, char** argv)
         ImGui::EndChild();
         ImGui::SameLine();
 
+        const MaterialGraph prevGraph = GraphFromFlow(flow);
+        Json::StreamWriterBuilder wb;
+        const std::string prevDump = Json::writeString(wb, SaveGraph(prevGraph));
         flow.update();
+        const std::string curDump = Json::writeString(wb, SaveGraph(GraphFromFlow(flow)));
+        if (curDump != prevDump)
+        {
+            undoStack.push_back(prevGraph);
+            if (undoStack.size() > 64)
+                undoStack.erase(undoStack.begin());
+            redoStack.clear();
+            g_Revision++;
+        }
+        if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z) && !undoStack.empty())
+        {
+            redoStack.push_back(GraphFromFlow(flow));
+            reloadFlow(undoStack.back());
+            undoStack.pop_back();
+            g_Revision++;
+        }
+        else if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y) && !redoStack.empty())
+        {
+            undoStack.push_back(GraphFromFlow(flow));
+            reloadFlow(redoStack.back());
+            redoStack.pop_back();
+            g_Revision++;
+        }
 
         if (g_ClosePrompt)
             ImGui::OpenPopup("Unsaved changes");
