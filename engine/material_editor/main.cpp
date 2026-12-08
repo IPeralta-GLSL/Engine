@@ -96,16 +96,21 @@ int main(int argc, char** argv)
         AddNode(graph, MatNodeType::Output, 400, 100);
 
     if (!glfwInit())
+    {
+        std::fprintf(stderr, "material_editor: glfwInit failed\n");
         return 1;
+    }
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 2);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     GLFWwindow* window = glfwCreateWindow(1100, 700, ("Material Editor - " + graph.name).c_str(), nullptr, nullptr);
     if (!window)
     {
+        std::fprintf(stderr, "material_editor: glfwCreateWindow failed\n");
         glfwTerminate();
         return 1;
     }
+    std::fprintf(stderr, "material_editor: window created\n");
     glfwMakeContextCurrent(window);
     glfwSwapInterval(1);
 
@@ -119,6 +124,7 @@ int main(int argc, char** argv)
     ed::Config config;
     config.SettingsFile = nullptr;
     ed::EditorContext* ctx = ed::CreateEditor(&config);
+    ed::SetCurrentEditor(ctx);
     ed::Style& st = ed::GetStyle();
     st.PinRadius = 6.f;
     st.PinCorners = 4.f;
