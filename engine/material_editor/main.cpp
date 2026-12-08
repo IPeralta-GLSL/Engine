@@ -268,7 +268,6 @@ int main(int argc, char** argv)
 
     ed::Config config;
     config.SettingsFile = nullptr;
-    config.DragButtonIndex = -1;
     ed::EditorContext* ctx = ed::CreateEditor(&config);
     ed::SetCurrentEditor(ctx);
     ed::Style& st = ed::GetStyle();
@@ -371,11 +370,64 @@ int main(int argc, char** argv)
                     ImGuiColorEditFlags_NoTooltip, ImVec2(220, 220));
             ImGui::Text("rough %.2f  metal %.2f", pv.roughness, pv.metalness);
         }
+        ImGui::Separator();
+        {
+            ed::NodeId sel[1];
+            if (ed::GetSelectedNodes(sel, 1) > 0)
+            {
+                MatNode* sn = nullptr;
+                for (auto& nn : graph.nodes)
+                    if (nn.id == int(sel[0].Get()))
+                        sn = &nn;
+                if (sn)
+                {
+                    ImGui::Text("Node #%d", sn->id);
+                    if (sn->type == MatNodeType::Texture)
+                    {
+                        char buf[512];
+                        snprintf(buf, sizeof(buf), "%s", sn->texture.c_str());
+                        ImGui::PushItemWidth(-1);
+                        if (ImGui::InputText("Path", buf, sizeof(buf)))
+                            sn->texture = buf;
+                        trackEdit();
+                        ImGui::PopItemWidth();
+                    }
+                    else if (sn->type == MatNodeType::Color)
+                    {
+                        ImGui::ColorEdit4("Color", &sn->color.x, ImGuiColorEditFlags_AlphaBar);
+                        trackEdit();
+                    }
+                    else if (sn->type == MatNodeType::Float)
+                    {
+                        ImGui::DragFloat("Value", &sn->value, 0.01f, 0.f, 1.f);
+                        trackEdit();
+                    }
+                    else if (sn->type == MatNodeType::Math)
+                    {
+                        const char* ops[] = { "Add", "Multiply", "Lerp", "Power" };
+                        ImGui::Combo("Op", &sn->op, ops, 4);
+                        trackEdit();
+                    }
+                    else if (sn->type == MatNodeType::Output)
+                    {
+                        ImGui::ColorEdit3("BaseColor", &sn->defBaseColor.x, ImGuiColorEditFlags_NoInputs);
+                        trackEdit();
+                        ImGui::DragFloat("Roughness", &sn->defRoughness, 0.01f, 0.f, 1.f);
+                        trackEdit();
+                        ImGui::DragFloat("Metalness", &sn->defMetalness, 0.01f, 0.f, 1.f);
+                        trackEdit();
+                        ImGui::ColorEdit3("Emissive", &sn->defEmissive.x, ImGuiColorEditFlags_NoInputs);
+                        trackEdit();
+                    }
+                }
+            }
+            else
+                ImGui::TextDisabled("Select a node to edit");
+        }
         ImGui::EndChild();
         ImGui::SameLine();
 
         ed::Begin("NodeCanvas");
-        g_NodeRects.clear();
         for (auto& n : graph.nodes)
         {
             ed::BeginNode(ed::NodeId(n.id));
@@ -394,13 +446,6 @@ int main(int argc, char** argv)
                 ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
                 ImGui::Dummy(ImVec2(12, 12));
                 ed::EndPin();
-                char buf[512];
-                snprintf(buf, sizeof(buf), "%s", n.texture.c_str());
-                ImGui::PushItemWidth(160);
-                if (ImGui::InputText("##tex", buf, sizeof(buf)))
-                    n.texture = buf;
-                trackEdit();
-                ImGui::PopItemWidth();
                 if (!n.texture.empty())
                 {
                     const GLuint thumb = GetThumb((rootDir / n.texture).generic_string());
@@ -415,8 +460,6 @@ int main(int argc, char** argv)
                 ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
                 ImGui::Dummy(ImVec2(12, 12));
                 ed::EndPin();
-                ImGui::ColorEdit4("##col", &n.color.x, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar);
-                trackEdit();
             }
             else if (n.type == MatNodeType::Float)
             {
@@ -425,10 +468,6 @@ int main(int argc, char** argv)
                 ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
                 ImGui::Dummy(ImVec2(12, 12));
                 ed::EndPin();
-                ImGui::PushItemWidth(120);
-                ImGui::DragFloat("##val", &n.value, 0.01f, 0.f, 1.f);
-                trackEdit();
-                ImGui::PopItemWidth();
             }
             else if (n.type == MatNodeType::Math)
             {
@@ -447,11 +486,6 @@ int main(int argc, char** argv)
                 ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
                 ImGui::Dummy(ImVec2(12, 12));
                 ed::EndPin();
-                const char* ops[] = { "Add", "Multiply", "Lerp", "Power" };
-                ImGui::PushItemWidth(110);
-                ImGui::Combo("##op", &n.op, ops, 4);
-                trackEdit();
-                ImGui::PopItemWidth();
             }
             else if (n.type == MatNodeType::Split)
             {
@@ -522,31 +556,9 @@ int main(int argc, char** argv)
                     ed::EndPin();
                     ImGui::SameLine();
                     ImGui::Text("%s", ins[i]);
-                    bool connected = false;
-                    for (const auto& l : graph.links)
-                        if (l.toNode == n.id && l.toPin == i)
-                            connected = true;
-                    if (!connected)
-                    {
-                        ImGui::SameLine();
-                        ImGui::PushItemWidth(90);
-                        if (i == 0)
-                            ImGui::ColorEdit3("##db", &n.defBaseColor.x, ImGuiColorEditFlags_NoInputs);
-                        else if (i == 1)
-                            ImGui::DragFloat("##dr", &n.defRoughness, 0.01f, 0.f, 1.f, "%.2f");
-                        else if (i == 2)
-                            ImGui::DragFloat("##dm", &n.defMetalness, 0.01f, 0.f, 1.f, "%.2f");
-                        else if (i == 4)
-                            ImGui::ColorEdit3("##de", &n.defEmissive.x, ImGuiColorEditFlags_NoInputs);
-                        else
-                            ImGui::TextDisabled("(texture)");
-                        trackEdit();
-                        ImGui::PopItemWidth();
-                    }
                 }
             }
             ed::EndNode();
-            g_NodeRects[n.id] = { ImGui::GetItemRectMin(), ImGui::GetItemRectMax() };
             const ImVec2 pos = ed::GetNodePosition(ed::NodeId(n.id));
             n.x = pos.x;
             n.y = pos.y;
@@ -642,34 +654,6 @@ int main(int argc, char** argv)
             ed::AcceptNewItem();
         }
         ed::End();
-
-        {
-            static int dragNode = -1;
-            static ImVec2 dragStartMouse(0, 0), dragStartPos(0, 0);
-            const ImVec2 mouse = ImGui::GetIO().MousePos;
-            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::IsAnyItemActive() && !ed::GetHoveredPin().Get())
-            {
-                for (const auto& kv : g_NodeRects)
-                {
-                    if (mouse.x >= kv.second.first.x && mouse.x <= kv.second.second.x &&
-                        mouse.y >= kv.second.first.y && mouse.y <= kv.second.second.y)
-                    {
-                        dragNode = kv.first;
-                        dragStartMouse = mouse;
-                        dragStartPos = ed::GetNodePosition(ed::NodeId(kv.first));
-                        break;
-                    }
-                }
-            }
-            if (dragNode >= 0 && ImGui::IsMouseDown(ImGuiMouseButton_Left))
-            {
-                const ImVec2 cur = ed::ScreenToCanvas(mouse);
-                const ImVec2 st = ed::ScreenToCanvas(dragStartMouse);
-                ed::SetNodePosition(ed::NodeId(dragNode), ImVec2(dragStartPos.x + (cur.x - st.x), dragStartPos.y + (cur.y - st.y)));
-            }
-            if (dragNode >= 0 && ImGui::IsMouseReleased(ImGuiMouseButton_Left))
-                dragNode = -1;
-        }
 
         if (openAddCtx)
         {
