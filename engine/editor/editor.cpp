@@ -943,6 +943,49 @@ protected:
         const auto path = MaterialAssetPath(model, mat);
         std::error_code ec;
         std::filesystem::create_directories(path.parent_path(), ec);
+        if (!std::filesystem::exists(path, ec))
+        {
+            donut::engine::MaterialGraph g;
+            g.name = mat;
+            donut::engine::MatNode out;
+            out.id = g.nextId++;
+            out.type = donut::engine::MatNodeType::Output;
+            out.x = 420; out.y = 120;
+            const auto mats = m_Rt.GetModelMaterials(model);
+            for (const auto& m : mats)
+            {
+                if (m.name != mat)
+                    continue;
+                out.defRoughness = m.roughness;
+                out.defMetalness = m.metalness;
+                out.defBaseColor = dm::float4(m.baseColor.x, m.baseColor.y, m.baseColor.z, 1.f);
+                const std::filesystem::path rootDir = app::GetDirectoryWithExecutable().parent_path();
+                auto addTex = [&](const std::string& full, int pin, float y)
+                {
+                    if (full.empty())
+                        return;
+                    donut::engine::MatNode t;
+                    t.id = g.nextId++;
+                    t.type = donut::engine::MatNodeType::Texture;
+                    t.x = 100; t.y = y;
+                    t.texture = std::filesystem::relative(full, rootDir).generic_string();
+                    g.nodes.push_back(t);
+                    donut::engine::MatLink l;
+                    l.id = g.nextId++;
+                    l.fromNode = t.id; l.fromPin = 0;
+                    l.toNode = out.id; l.toPin = pin;
+                    g.links.push_back(l);
+                };
+                addTex(m.texture, 0, 100);
+                addTex(m.normalTexture, 3, 300);
+                break;
+            }
+            g.nodes.push_back(out);
+            std::ofstream os(path);
+            Json::StreamWriterBuilder writer;
+            os << Json::writeString(writer, donut::engine::SaveGraph(g));
+            os.close();
+        }
         const std::string exe = (app::GetDirectoryWithExecutable() / "material_editor").generic_string();
         const std::string cmd = "\"" + exe + "\" \"" + path.generic_string() + "\" &";
         std::system(cmd.c_str());

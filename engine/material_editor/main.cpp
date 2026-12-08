@@ -95,6 +95,33 @@ int main(int argc, char** argv)
     if (graph.nodes.empty())
         AddNode(graph, MatNodeType::Output, 400, 100);
 
+    std::vector<MaterialGraph> undoStack, redoStack;
+    auto pushUndo = [&]()
+    {
+        undoStack.push_back(graph);
+        if (undoStack.size() > 64)
+            undoStack.erase(undoStack.begin());
+        redoStack.clear();
+    };
+    MaterialGraph editSnapshot;
+    bool editing = false;
+    auto trackEdit = [&]()
+    {
+        if (ImGui::IsItemActivated())
+        {
+            editSnapshot = graph;
+            editing = true;
+        }
+        if (editing && ImGui::IsItemDeactivatedAfterEdit())
+        {
+            undoStack.push_back(editSnapshot);
+            if (undoStack.size() > 64)
+                undoStack.erase(undoStack.begin());
+            redoStack.clear();
+            editing = false;
+        }
+    };
+
     if (!glfwInit())
     {
         std::fprintf(stderr, "material_editor: glfwInit failed\n");
@@ -152,6 +179,23 @@ int main(int argc, char** argv)
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
 
+        if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z) && !undoStack.empty())
+        {
+            redoStack.push_back(graph);
+            graph = undoStack.back();
+            undoStack.pop_back();
+            for (const auto& n : graph.nodes)
+                ed::SetNodePosition(ed::NodeId(n.id), ImVec2(n.x, n.y));
+        }
+        else if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y) && !redoStack.empty())
+        {
+            undoStack.push_back(graph);
+            graph = redoStack.back();
+            redoStack.pop_back();
+            for (const auto& n : graph.nodes)
+                ed::SetNodePosition(ed::NodeId(n.id), ImVec2(n.x, n.y));
+        }
+
         ImGui::SetNextWindowPos(ImVec2(0, 0));
         ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
         ImGui::Begin("Material Editor", nullptr,
@@ -165,11 +209,11 @@ int main(int argc, char** argv)
             ImGui::OpenPopup("AddNodeMenu");
         if (ImGui::BeginPopup("AddNodeMenu"))
         {
-            if (ImGui::MenuItem("Texture")) AddNode(graph, MatNodeType::Texture, 100, 100);
-            if (ImGui::MenuItem("Color")) AddNode(graph, MatNodeType::Color, 100, 200);
-            if (ImGui::MenuItem("Float")) AddNode(graph, MatNodeType::Float, 100, 300);
-            if (ImGui::MenuItem("Math")) AddNode(graph, MatNodeType::Math, 100, 400);
-            if (ImGui::MenuItem("Output")) AddNode(graph, MatNodeType::Output, 400, 100);
+            if (ImGui::MenuItem("Texture")) { pushUndo(); AddNode(graph, MatNodeType::Texture, 100, 100); }
+            if (ImGui::MenuItem("Color")) { pushUndo(); AddNode(graph, MatNodeType::Color, 100, 200); }
+            if (ImGui::MenuItem("Float")) { pushUndo(); AddNode(graph, MatNodeType::Float, 100, 300); }
+            if (ImGui::MenuItem("Math")) { pushUndo(); AddNode(graph, MatNodeType::Math, 100, 400); }
+            if (ImGui::MenuItem("Output")) { pushUndo(); AddNode(graph, MatNodeType::Output, 400, 100); }
             ImGui::EndPopup();
         }
         ImGui::Separator();
@@ -191,6 +235,7 @@ int main(int argc, char** argv)
                 ImGui::PushItemWidth(160);
                 if (ImGui::InputText("##tex", buf, sizeof(buf)))
                     n.texture = buf;
+                trackEdit();
                 ImGui::PopItemWidth();
             }
             else if (n.type == MatNodeType::Color)
@@ -199,6 +244,7 @@ int main(int argc, char** argv)
                 ImGui::Text("RGB");
                 ed::EndPin();
                 ImGui::ColorEdit4("##col", &n.color.x, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar);
+                trackEdit();
             }
             else if (n.type == MatNodeType::Float)
             {
@@ -207,6 +253,7 @@ int main(int argc, char** argv)
                 ed::EndPin();
                 ImGui::PushItemWidth(120);
                 ImGui::DragFloat("##val", &n.value, 0.01f, 0.f, 1.f);
+                trackEdit();
                 ImGui::PopItemWidth();
             }
             else if (n.type == MatNodeType::Math)
@@ -223,6 +270,7 @@ int main(int argc, char** argv)
                 const char* ops[] = { "Add", "Multiply", "Lerp", "Power" };
                 ImGui::PushItemWidth(110);
                 ImGui::Combo("##op", &n.op, ops, 4);
+                trackEdit();
                 ImGui::PopItemWidth();
             }
             else if (n.type == MatNodeType::Output)
@@ -251,6 +299,7 @@ int main(int argc, char** argv)
                             ImGui::ColorEdit3("##de", &n.defEmissive.x, ImGuiColorEditFlags_NoInputs);
                         else
                             ImGui::TextDisabled("(texture)");
+                        trackEdit();
                         ImGui::PopItemWidth();
                     }
                 }
@@ -268,14 +317,18 @@ int main(int argc, char** argv)
         {
             const int s = int(startId.Get());
             const int e = int(endId.Get());
-            if (s % 100 < 50 && e % 100 >= 50)
+            const int fn = s / 100, fp = s % 100, tn = e / 100, tp = (e % 100) - 50;
+            if (s % 100 < 50 && e % 100 >= 50 && fn != tn)
             {
+                pushUndo();
+                graph.links.erase(std::remove_if(graph.links.begin(), graph.links.end(),
+                    [&](const MatLink& l) { return l.toNode == tn && l.toPin == tp; }), graph.links.end());
                 MatLink l;
                 l.id = graph.nextId++;
-                l.fromNode = s / 100;
-                l.fromPin = s % 100;
-                l.toNode = e / 100;
-                l.toPin = (e % 100) - 50;
+                l.fromNode = fn;
+                l.fromPin = fp;
+                l.toNode = tn;
+                l.toPin = tp;
                 graph.links.push_back(l);
                 ed::AcceptNewItem();
             }
@@ -285,6 +338,7 @@ int main(int argc, char** argv)
         ed::LinkId deletedLink = 0;
         if (ed::QueryDeletedLink(&deletedLink))
         {
+            pushUndo();
             graph.links.erase(std::remove_if(graph.links.begin(), graph.links.end(),
                 [&](const MatLink& l) { return l.id == int(deletedLink.Get()); }), graph.links.end());
             ed::AcceptNewItem();
@@ -292,6 +346,7 @@ int main(int argc, char** argv)
         ed::NodeId deletedNode = 0;
         if (ed::QueryDeletedNode(&deletedNode))
         {
+            pushUndo();
             const int id = int(deletedNode.Get());
             graph.nodes.erase(std::remove_if(graph.nodes.begin(), graph.nodes.end(),
                 [&](const MatNode& n) { return n.id == id; }), graph.nodes.end());

@@ -1398,6 +1398,8 @@ public:
         std::string texture;
         nvrhi::TextureHandle baseTexture;
         std::vector<std::string> slots;
+        std::string normalTexture;
+        std::string ormTexture;
     };
 
     std::vector<MaterialSummary> GetModelMaterials(const std::string& modelName) const
@@ -1445,6 +1447,8 @@ public:
                 if (mat->occlusionTexture) s.slots.push_back("Occlusion");
                 if (mat->opacityTexture) s.slots.push_back("Opacity");
                 if (mat->transmissionTexture) s.slots.push_back("Transmission");
+                s.normalTexture = mat->normalTexture ? mat->normalTexture->path : std::string();
+                s.ormTexture = mat->metalRoughOrSpecularTexture ? mat->metalRoughOrSpecularTexture->path : std::string();
                 out.push_back(s);
             }
         }
