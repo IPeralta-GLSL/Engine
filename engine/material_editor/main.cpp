@@ -105,6 +105,7 @@ static int g_Revision = 0;
 static int g_LastLiveRev = -1;
 static char g_NodeSearch[64] = {};
 static bool g_ClosePrompt = false;
+static std::unordered_map<int, std::pair<ImVec2, ImVec2>> g_NodeRects;
 
 static int AddNode(MaterialGraph& g, MatNodeType type, float x, float y)
 {
@@ -267,6 +268,7 @@ int main(int argc, char** argv)
 
     ed::Config config;
     config.SettingsFile = nullptr;
+    config.DragButtonIndex = -1;
     ed::EditorContext* ctx = ed::CreateEditor(&config);
     ed::SetCurrentEditor(ctx);
     ed::Style& st = ed::GetStyle();
@@ -373,6 +375,7 @@ int main(int argc, char** argv)
         ImGui::SameLine();
 
         ed::Begin("NodeCanvas");
+        g_NodeRects.clear();
         for (auto& n : graph.nodes)
         {
             ed::BeginNode(ed::NodeId(n.id));
@@ -543,6 +546,7 @@ int main(int argc, char** argv)
                 }
             }
             ed::EndNode();
+            g_NodeRects[n.id] = { ImGui::GetItemRectMin(), ImGui::GetItemRectMax() };
             const ImVec2 pos = ed::GetNodePosition(ed::NodeId(n.id));
             n.x = pos.x;
             n.y = pos.y;
@@ -638,6 +642,34 @@ int main(int argc, char** argv)
             ed::AcceptNewItem();
         }
         ed::End();
+
+        {
+            static int dragNode = -1;
+            static ImVec2 dragStartMouse(0, 0), dragStartPos(0, 0);
+            const ImVec2 mouse = ImGui::GetIO().MousePos;
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::IsAnyItemActive() && !ed::GetHoveredPin().Get())
+            {
+                for (const auto& kv : g_NodeRects)
+                {
+                    if (mouse.x >= kv.second.first.x && mouse.x <= kv.second.second.x &&
+                        mouse.y >= kv.second.first.y && mouse.y <= kv.second.second.y)
+                    {
+                        dragNode = kv.first;
+                        dragStartMouse = mouse;
+                        dragStartPos = ed::GetNodePosition(ed::NodeId(kv.first));
+                        break;
+                    }
+                }
+            }
+            if (dragNode >= 0 && ImGui::IsMouseDown(ImGuiMouseButton_Left))
+            {
+                const ImVec2 cur = ed::ScreenToCanvas(mouse);
+                const ImVec2 st = ed::ScreenToCanvas(dragStartMouse);
+                ed::SetNodePosition(ed::NodeId(dragNode), ImVec2(dragStartPos.x + (cur.x - st.x), dragStartPos.y + (cur.y - st.y)));
+            }
+            if (dragNode >= 0 && ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+                dragNode = -1;
+        }
 
         if (openAddCtx)
         {
