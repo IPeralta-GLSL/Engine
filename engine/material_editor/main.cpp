@@ -101,6 +101,8 @@ static std::filesystem::path ExeDir()
 }
 
 static ImVec2 g_PreviewMin(0, 0), g_PreviewMax(0, 0);
+static std::unordered_map<int, std::pair<ImVec2, int>> g_Pins;
+static int g_DragFromPin = -1;
 
 struct SpherePreview
 {
@@ -380,6 +382,11 @@ int main(int argc, char** argv)
     };
     int contextNode = -1;
     bool openNodeCtx = false, openAddCtx = false;
+    auto recordPin = [&](ed::PinId id, int kind)
+    {
+        const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+        g_Pins[int(id.Get())] = { ImVec2((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f), kind };
+    };
 
     if (!glfwInit())
     {
@@ -490,6 +497,7 @@ int main(int argc, char** argv)
         ImGui::SameLine();
 
         ed::Begin("NodeCanvas");
+        g_Pins.clear();
         for (auto& n : graph.nodes)
         {
             ed::BeginNode(ed::NodeId(n.id));
@@ -508,6 +516,7 @@ int main(int argc, char** argv)
                 ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
                 ImGui::Dummy(ImVec2(12, 12));
                 ed::EndPin();
+                recordPin(OutPin(n.id, 0), 1);
                 char buf[512];
                 snprintf(buf, sizeof(buf), "%s", n.texture.c_str());
                 ImGui::PushItemWidth(160);
@@ -529,6 +538,7 @@ int main(int argc, char** argv)
                 ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
                 ImGui::Dummy(ImVec2(12, 12));
                 ed::EndPin();
+                recordPin(OutPin(n.id, 0), 1);
                 ImGui::ColorEdit4("##col", &n.color.x, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar);
                 trackEdit();
             }
@@ -539,6 +549,7 @@ int main(int argc, char** argv)
                 ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
                 ImGui::Dummy(ImVec2(12, 12));
                 ed::EndPin();
+                recordPin(OutPin(n.id, 0), 1);
                 ImGui::PushItemWidth(120);
                 ImGui::DragFloat("##val", &n.value, 0.01f, 0.f, 1.f);
                 trackEdit();
@@ -549,11 +560,13 @@ int main(int argc, char** argv)
                 ed::BeginPin(InPin(n.id, 0), ed::PinKind::Input);
                 ImGui::Dummy(ImVec2(12, 12));
                 ed::EndPin();
+                recordPin(InPin(n.id, 0), 0);
                 ImGui::SameLine();
                 ImGui::Text("A");
                 ed::BeginPin(InPin(n.id, 1), ed::PinKind::Input);
                 ImGui::Dummy(ImVec2(12, 12));
                 ed::EndPin();
+                recordPin(InPin(n.id, 1), 0);
                 ImGui::SameLine();
                 ImGui::Text("B");
                 ImGui::Text("Out");
@@ -561,6 +574,7 @@ int main(int argc, char** argv)
                 ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
                 ImGui::Dummy(ImVec2(12, 12));
                 ed::EndPin();
+                recordPin(OutPin(n.id, 0), 1);
                 const char* ops[] = { "Add", "Multiply", "Lerp", "Power" };
                 ImGui::PushItemWidth(110);
                 ImGui::Combo("##op", &n.op, ops, 4);
@@ -575,6 +589,7 @@ int main(int argc, char** argv)
                     ed::BeginPin(InPin(n.id, i), ed::PinKind::Input);
                     ImGui::Dummy(ImVec2(12, 12));
                     ed::EndPin();
+                    recordPin(InPin(n.id, i), 0);
                     ImGui::SameLine();
                     ImGui::Text("%s", ins[i]);
                     bool connected = false;
@@ -693,6 +708,53 @@ int main(int argc, char** argv)
             ed::AcceptNewItem();
         }
         ed::End();
+
+        {
+            const ImVec2 mouse = ImGui::GetIO().MousePos;
+            auto pinAt = [&](const ImVec2& p) -> int
+            {
+                for (const auto& kv : g_Pins)
+                    if (std::abs(p.x - kv.second.first.x) < 10.f && std::abs(p.y - kv.second.first.y) < 10.f)
+                        return kv.first;
+                return -1;
+            };
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+            {
+                const int p = pinAt(mouse);
+                if (p >= 0 && g_Pins[p].second == 0)
+                    g_DragFromPin = p;
+            }
+            if (g_DragFromPin >= 0 && ImGui::IsMouseDown(ImGuiMouseButton_Left))
+            {
+                const auto it = g_Pins.find(g_DragFromPin);
+                if (it != g_Pins.end())
+                    ImGui::GetForegroundDrawList()->AddLine(it->second.first, mouse, IM_COL32(60, 255, 120, 255), 2.f);
+            }
+            if (g_DragFromPin >= 0 && ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+            {
+                const int a = g_DragFromPin;
+                g_DragFromPin = -1;
+                const int target = pinAt(mouse);
+                if (target >= 0 && g_Pins[target].second == 1)
+                {
+                    const int fn = target / 100, fp = target % 100;
+                    const int tn = a / 100, tp = (a % 100) - 50;
+                    if (fn != tn)
+                    {
+                        pushUndo();
+                        graph.links.erase(std::remove_if(graph.links.begin(), graph.links.end(),
+                            [&](const MatLink& l) { return l.toNode == tn && l.toPin == tp; }), graph.links.end());
+                        MatLink l;
+                        l.id = graph.nextId++;
+                        l.fromNode = fn;
+                        l.fromPin = fp;
+                        l.toNode = tn;
+                        l.toPin = tp;
+                        graph.links.push_back(l);
+                    }
+                }
+            }
+        }
 
         if (openAddCtx)
         {
