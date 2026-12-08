@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -236,6 +237,12 @@ int main(int argc, char** argv)
     };
     int contextNode = -1;
     bool openNodeCtx = false, openAddCtx = false;
+    auto widget = [&](const std::function<void()>& fn)
+    {
+        ed::Suspend();
+        fn();
+        ed::Resume();
+    };
 
     if (!glfwInit())
     {
@@ -371,9 +378,6 @@ int main(int argc, char** argv)
         ImGui::EndChild();
         ImGui::SameLine();
 
-        const bool uiActive = ImGui::IsAnyItemActive() || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
-        if (uiActive)
-            ed::Suspend();
         ed::Begin("NodeCanvas");
         for (auto& n : graph.nodes)
         {
@@ -396,8 +400,7 @@ int main(int argc, char** argv)
                 char buf[512];
                 snprintf(buf, sizeof(buf), "%s", n.texture.c_str());
                 ImGui::PushItemWidth(160);
-                if (ImGui::InputText("##tex", buf, sizeof(buf)))
-                    n.texture = buf;
+                widget([&]() { if (ImGui::InputText("##tex", buf, sizeof(buf))) n.texture = buf; });
                 trackEdit();
                 ImGui::PopItemWidth();
                 if (!n.texture.empty())
@@ -414,7 +417,7 @@ int main(int argc, char** argv)
                 ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
                 ImGui::Dummy(ImVec2(12, 12));
                 ed::EndPin();
-                ImGui::ColorEdit4("##col", &n.color.x, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar);
+                widget([&]() { ImGui::ColorEdit4("##col", &n.color.x, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar); });
                 trackEdit();
             }
             else if (n.type == MatNodeType::Float)
@@ -425,7 +428,7 @@ int main(int argc, char** argv)
                 ImGui::Dummy(ImVec2(12, 12));
                 ed::EndPin();
                 ImGui::PushItemWidth(120);
-                ImGui::DragFloat("##val", &n.value, 0.01f, 0.f, 1.f);
+                widget([&]() { ImGui::DragFloat("##val", &n.value, 0.01f, 0.f, 1.f); });
                 trackEdit();
                 ImGui::PopItemWidth();
             }
@@ -448,7 +451,7 @@ int main(int argc, char** argv)
                 ed::EndPin();
                 const char* ops[] = { "Add", "Multiply", "Lerp", "Power" };
                 ImGui::PushItemWidth(110);
-                ImGui::Combo("##op", &n.op, ops, 4);
+                widget([&]() { ImGui::Combo("##op", &n.op, ops, 4); });
                 trackEdit();
                 ImGui::PopItemWidth();
             }
@@ -529,16 +532,19 @@ int main(int argc, char** argv)
                     {
                         ImGui::SameLine();
                         ImGui::PushItemWidth(90);
-                        if (i == 0)
-                            ImGui::ColorEdit3("##db", &n.defBaseColor.x, ImGuiColorEditFlags_NoInputs);
-                        else if (i == 1)
-                            ImGui::DragFloat("##dr", &n.defRoughness, 0.01f, 0.f, 1.f, "%.2f");
-                        else if (i == 2)
-                            ImGui::DragFloat("##dm", &n.defMetalness, 0.01f, 0.f, 1.f, "%.2f");
-                        else if (i == 4)
-                            ImGui::ColorEdit3("##de", &n.defEmissive.x, ImGuiColorEditFlags_NoInputs);
-                        else
-                            ImGui::TextDisabled("(texture)");
+                        widget([&]()
+                        {
+                            if (i == 0)
+                                ImGui::ColorEdit3("##db", &n.defBaseColor.x, ImGuiColorEditFlags_NoInputs);
+                            else if (i == 1)
+                                ImGui::DragFloat("##dr", &n.defRoughness, 0.01f, 0.f, 1.f, "%.2f");
+                            else if (i == 2)
+                                ImGui::DragFloat("##dm", &n.defMetalness, 0.01f, 0.f, 1.f, "%.2f");
+                            else if (i == 4)
+                                ImGui::ColorEdit3("##de", &n.defEmissive.x, ImGuiColorEditFlags_NoInputs);
+                            else
+                                ImGui::TextDisabled("(texture)");
+                        });
                         trackEdit();
                         ImGui::PopItemWidth();
                     }
@@ -637,8 +643,6 @@ int main(int argc, char** argv)
             ed::AcceptNewItem();
         }
         ed::End();
-        if (uiActive)
-            ed::Resume();
 
         if (openAddCtx)
         {
