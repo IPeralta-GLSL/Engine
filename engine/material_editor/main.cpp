@@ -503,8 +503,10 @@ int main(int argc, char** argv)
             }
             if (n.type == MatNodeType::Texture)
             {
-                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
                 ImGui::Text("RGBA");
+                ImGui::SameLine();
+                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
+                ImGui::Dummy(ImVec2(12, 12));
                 ed::EndPin();
                 char buf[512];
                 snprintf(buf, sizeof(buf), "%s", n.texture.c_str());
@@ -522,16 +524,20 @@ int main(int argc, char** argv)
             }
             else if (n.type == MatNodeType::Color)
             {
-                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
                 ImGui::Text("RGB");
+                ImGui::SameLine();
+                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
+                ImGui::Dummy(ImVec2(12, 12));
                 ed::EndPin();
                 ImGui::ColorEdit4("##col", &n.color.x, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar);
                 trackEdit();
             }
             else if (n.type == MatNodeType::Float)
             {
-                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
                 ImGui::Text("Value");
+                ImGui::SameLine();
+                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
+                ImGui::Dummy(ImVec2(12, 12));
                 ed::EndPin();
                 ImGui::PushItemWidth(120);
                 ImGui::DragFloat("##val", &n.value, 0.01f, 0.f, 1.f);
@@ -541,13 +547,19 @@ int main(int argc, char** argv)
             else if (n.type == MatNodeType::Math)
             {
                 ed::BeginPin(InPin(n.id, 0), ed::PinKind::Input);
+                ImGui::Dummy(ImVec2(12, 12));
+                ed::EndPin();
+                ImGui::SameLine();
                 ImGui::Text("A");
-                ed::EndPin();
                 ed::BeginPin(InPin(n.id, 1), ed::PinKind::Input);
-                ImGui::Text("B");
+                ImGui::Dummy(ImVec2(12, 12));
                 ed::EndPin();
-                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
+                ImGui::SameLine();
+                ImGui::Text("B");
                 ImGui::Text("Out");
+                ImGui::SameLine();
+                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
+                ImGui::Dummy(ImVec2(12, 12));
                 ed::EndPin();
                 const char* ops[] = { "Add", "Multiply", "Lerp", "Power" };
                 ImGui::PushItemWidth(110);
@@ -561,8 +573,10 @@ int main(int argc, char** argv)
                 for (int i = 0; i < 5; i++)
                 {
                     ed::BeginPin(InPin(n.id, i), ed::PinKind::Input);
-                    ImGui::Text("%s", ins[i]);
+                    ImGui::Dummy(ImVec2(12, 12));
                     ed::EndPin();
+                    ImGui::SameLine();
+                    ImGui::Text("%s", ins[i]);
                     bool connected = false;
                     for (const auto& l : graph.links)
                         if (l.toNode == n.id && l.toPin == i)
