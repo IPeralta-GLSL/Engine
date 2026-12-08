@@ -3,24 +3,16 @@
 #include <backends/imgui_impl_opengl3.h>
 #include <backends/imgui_impl_opengl3_loader.h>
 #include <GLFW/glfw3.h>
-#include <imgui_node_editor.h>
+#include <ImNodeFlow.h>
 
 #include <donut/engine/MaterialGraph.h>
 
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
 
-#ifndef GL_STATIC_DRAW
-#define GL_STATIC_DRAW 0x88E4
-#endif
-#ifndef GL_DEPTH_BUFFER_BIT
-#define GL_DEPTH_BUFFER_BIT 0x00000100
-#endif
-
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
-#include <functional>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -31,42 +23,27 @@
 #include <windows.h>
 #endif
 
-namespace ed = ax::NodeEditor;
 using namespace donut;
 using namespace donut::engine;
 
-static ed::PinId OutPin(int node, int pin) { return ed::PinId(node * 100 + pin); }
-static ed::PinId InPin(int node, int pin) { return ed::PinId(node * 100 + pin + 50); }
+static MatPBR g_PBR;
+static int g_Revision = 0;
+static int g_LastLiveRev = -1;
+static char g_NodeSearch[64] = {};
+static bool g_ClosePrompt = false;
 
-static void ApplyTheme()
+static std::filesystem::path ExeDir()
 {
-    ImGuiStyle& style = ImGui::GetStyle();
-    style.WindowRounding = 4.f;
-    style.FrameRounding = 3.f;
-    const ImVec4 bg = ImVec4(0.086f, 0.090f, 0.098f, 1.f);
-    const ImVec4 green = ImVec4(0.260f, 0.720f, 0.350f, 1.f);
-    const ImVec4 greenDim = ImVec4(0.160f, 0.400f, 0.220f, 1.f);
-    ImVec4* c = style.Colors;
-    c[ImGuiCol_Text] = ImVec4(0.92f, 0.93f, 0.94f, 1.f);
-    c[ImGuiCol_TextDisabled] = ImVec4(0.50f, 0.52f, 0.54f, 1.f);
-    c[ImGuiCol_WindowBg] = bg;
-    c[ImGuiCol_ChildBg] = bg;
-    c[ImGuiCol_PopupBg] = ImVec4(0.130f, 0.137f, 0.148f, 1.f);
-    c[ImGuiCol_Border] = ImVec4(0.22f, 0.24f, 0.26f, 1.f);
-    c[ImGuiCol_FrameBg] = ImVec4(0.160f, 0.170f, 0.182f, 1.f);
-    c[ImGuiCol_Button] = greenDim;
-    c[ImGuiCol_ButtonHovered] = green;
-    c[ImGuiCol_ButtonActive] = ImVec4(0.300f, 0.800f, 0.400f, 1.f);
-    c[ImGuiCol_Header] = greenDim;
-    c[ImGuiCol_HeaderHovered] = green;
-    c[ImGuiCol_TitleBgActive] = greenDim;
-    c[ImGuiCol_CheckMark] = green;
-    c[ImGuiCol_SliderGrab] = greenDim;
-    c[ImGuiCol_SliderGrabActive] = green;
+#ifndef _WIN32
+    return std::filesystem::canonical("/proc/self/exe").parent_path();
+#else
+    char buf[MAX_PATH] = {};
+    GetModuleFileNameA(nullptr, buf, MAX_PATH);
+    return std::filesystem::path(buf).parent_path();
+#endif
 }
 
 static std::unordered_map<std::string, GLuint> g_ThumbCache;
-
 static GLuint GetThumb(const std::string& full)
 {
     auto it = g_ThumbCache.find(full);
@@ -90,35 +67,244 @@ static GLuint GetThumb(const std::string& full)
     return tex;
 }
 
-static std::filesystem::path ExeDir()
+struct FlowVal
 {
-#ifndef _WIN32
-    return std::filesystem::canonical("/proc/self/exe").parent_path();
-#else
-    char buf[MAX_PATH] = {};
-    GetModuleFileNameA(nullptr, buf, MAX_PATH);
-    return std::filesystem::path(buf).parent_path();
-#endif
-}
+    bool tex = false;
+    std::string path;
+    float r = 1, g = 1, b = 1, a = 1;
+    float s = 0.5f;
+};
 
-static int g_Revision = 0;
-static int g_LastLiveRev = -1;
-static char g_NodeSearch[64] = {};
-static bool g_ClosePrompt = false;
-static int g_PendingPin = -1;
-static std::unordered_map<int, std::pair<ImVec2, ImVec2>> g_NodeRects;
+static FlowVal ValColor(float r, float g, float b) { FlowVal v; v.r = r; v.g = g; v.b = b; return v; }
+static FlowVal ValScalar(float s) { FlowVal v; v.s = s; v.r = v.g = v.b = s; return v; }
 
-static int AddNode(MaterialGraph& g, MatNodeType type, float x, float y)
+struct MatFlowNode : ImFlow::BaseNode
 {
-    MatNode n;
-    n.id = g.nextId++;
-    n.type = type;
-    n.x = x;
-    n.y = y;
-    if (type == MatNodeType::Output)
-        n.color = dm::float4(1.f);
-    g.nodes.push_back(n);
-    return n.id;
+    MatNodeType type;
+    std::string texture;
+    float color[4] = { 1, 1, 1, 1 };
+    float value = 0.5f;
+    int op = 0;
+    float defBase[4] = { 1, 1, 1, 1 };
+    float defRough = 0.5f, defMetal = 0.f, defEmissive[4] = { 0, 0, 0, 1 };
+    std::vector<ImFlow::Pin*> ins, outs;
+};
+
+struct TextureNode : MatFlowNode
+{
+    std::shared_ptr<ImFlow::OutPin<FlowVal>> out;
+    TextureNode()
+    {
+        type = MatNodeType::Texture;
+        out = addOUT<FlowVal>("RGBA");
+        outs.push_back(out.get());
+        out->behaviour([this]() { FlowVal v; v.tex = true; v.path = texture; return v; });
+    }
+    void draw() override
+    {
+        char buf[512];
+        snprintf(buf, sizeof(buf), "%s", texture.c_str());
+        ImGui::PushItemWidth(150);
+        if (ImGui::InputText("##tex", buf, sizeof(buf))) { texture = buf; g_Revision++; }
+        ImGui::PopItemWidth();
+        if (!texture.empty())
+        {
+            const GLuint th = GetThumb((ExeDir().parent_path() / texture).generic_string());
+            if (th) ImGui::Image((ImTextureID)(intptr_t)th, ImVec2(64, 64));
+        }
+    }
+};
+
+struct ColorNode : MatFlowNode
+{
+    std::shared_ptr<ImFlow::OutPin<FlowVal>> out;
+    ColorNode()
+    {
+        type = MatNodeType::Color;
+        out = addOUT<FlowVal>("RGB");
+        outs.push_back(out.get());
+        out->behaviour([this]() { return ValColor(color[0], color[1], color[2]); });
+    }
+    void draw() override
+    {
+        if (ImGui::ColorEdit4("##col", color, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar)) g_Revision++;
+    }
+};
+
+struct FloatNode : MatFlowNode
+{
+    std::shared_ptr<ImFlow::OutPin<FlowVal>> out;
+    FloatNode()
+    {
+        type = MatNodeType::Float;
+        out = addOUT<FlowVal>("Value");
+        outs.push_back(out.get());
+        out->behaviour([this]() { return ValScalar(value); });
+    }
+    void draw() override
+    {
+        ImGui::PushItemWidth(110);
+        if (ImGui::DragFloat("##val", &value, 0.01f, 0.f, 1.f)) g_Revision++;
+        ImGui::PopItemWidth();
+    }
+};
+
+struct MathNode : MatFlowNode
+{
+    std::shared_ptr<ImFlow::InPin<FlowVal>> a, b;
+    std::shared_ptr<ImFlow::OutPin<FlowVal>> out;
+    MathNode()
+    {
+        type = MatNodeType::Math;
+        a = addIN<FlowVal>("A", ValScalar(0), nullptr);
+        b = addIN<FlowVal>("B", ValScalar(0), nullptr);
+        out = addOUT<FlowVal>("Out");
+        ins.push_back(a.get()); ins.push_back(b.get()); outs.push_back(out.get());
+        out->behaviour([this]()
+        {
+            const FlowVal x = a->val(), y = b->val();
+            if (op == 0) { FlowVal v; v.r = x.r + y.r; v.g = x.g + y.g; v.b = x.b + y.b; v.s = x.s + y.s; return v; }
+            if (op == 1) { FlowVal v; v.r = x.r * y.r; v.g = x.g * y.g; v.b = x.b * y.b; v.s = x.s * y.s; return v; }
+            if (op == 2) { const float t = y.s; FlowVal v; v.r = x.r * (1 - t) + y.r * t; v.g = x.g * (1 - t) + y.g * t; v.b = x.b * (1 - t) + y.b * t; v.s = x.s * (1 - t) + y.s * t; return v; }
+            return ValScalar(std::pow(std::max(0.f, x.s), y.s));
+        });
+    }
+    void draw() override
+    {
+        const char* ops[] = { "Add", "Multiply", "Lerp", "Power" };
+        ImGui::PushItemWidth(100);
+        if (ImGui::Combo("##op", &op, ops, 4)) g_Revision++;
+        ImGui::PopItemWidth();
+    }
+};
+
+struct SplitNode : MatFlowNode
+{
+    std::shared_ptr<ImFlow::InPin<FlowVal>> in;
+    std::shared_ptr<ImFlow::OutPin<FlowVal>> r, g, b;
+    SplitNode()
+    {
+        type = MatNodeType::Split;
+        in = addIN<FlowVal>("RGB", ValColor(1, 1, 1), nullptr);
+        r = addOUT<FlowVal>("R"); g = addOUT<FlowVal>("G"); b = addOUT<FlowVal>("B");
+        ins.push_back(in.get()); outs.push_back(r.get()); outs.push_back(g.get()); outs.push_back(b.get());
+        r->behaviour([this]() { return ValScalar(in->val().r); });
+        g->behaviour([this]() { return ValScalar(in->val().g); });
+        b->behaviour([this]() { return ValScalar(in->val().b); });
+    }
+    void draw() override {}
+};
+
+struct CombineNode : MatFlowNode
+{
+    std::shared_ptr<ImFlow::InPin<FlowVal>> r, g, b;
+    std::shared_ptr<ImFlow::OutPin<FlowVal>> out;
+    CombineNode()
+    {
+        type = MatNodeType::Combine;
+        r = addIN<FlowVal>("R", ValScalar(0), nullptr);
+        g = addIN<FlowVal>("G", ValScalar(0), nullptr);
+        b = addIN<FlowVal>("B", ValScalar(0), nullptr);
+        out = addOUT<FlowVal>("RGB");
+        ins.push_back(r.get()); ins.push_back(g.get()); ins.push_back(b.get()); outs.push_back(out.get());
+        out->behaviour([this]() { return ValColor(r->val().s, g->val().s, b->val().s); });
+    }
+    void draw() override {}
+};
+
+struct UnaryNode : MatFlowNode
+{
+    std::shared_ptr<ImFlow::InPin<FlowVal>> in;
+    std::shared_ptr<ImFlow::OutPin<FlowVal>> out;
+    explicit UnaryNode(MatNodeType t)
+    {
+        type = t;
+        in = addIN<FlowVal>("X", ValScalar(0), nullptr);
+        out = addOUT<FlowVal>(t == MatNodeType::OneMinus ? "1-X" : "clamp");
+        ins.push_back(in.get()); outs.push_back(out.get());
+        out->behaviour([this]()
+        {
+            const FlowVal x = in->val();
+            if (type == MatNodeType::OneMinus) { FlowVal v; v.s = 1 - x.s; v.r = 1 - x.r; v.g = 1 - x.g; v.b = 1 - x.b; return v; }
+            FlowVal v; v.s = std::min(1.f, std::max(0.f, x.s));
+            v.r = std::min(1.f, std::max(0.f, x.r)); v.g = std::min(1.f, std::max(0.f, x.g)); v.b = std::min(1.f, std::max(0.f, x.b));
+            return v;
+        });
+    }
+    void draw() override {}
+};
+
+struct OutputNode : MatFlowNode
+{
+    std::shared_ptr<ImFlow::InPin<FlowVal>> base, rough, metal, normal, emissive;
+    OutputNode()
+    {
+        type = MatNodeType::Output;
+        base = addIN<FlowVal>("BaseColor", ValColor(1, 1, 1), nullptr);
+        rough = addIN<FlowVal>("Roughness", ValScalar(0.5f), nullptr);
+        metal = addIN<FlowVal>("Metalness", ValScalar(0.f), nullptr);
+        normal = addIN<FlowVal>("Normal", FlowVal{}, nullptr);
+        emissive = addIN<FlowVal>("Emissive", ValColor(0, 0, 0), nullptr);
+        ins.push_back(base.get()); ins.push_back(rough.get()); ins.push_back(metal.get()); ins.push_back(normal.get()); ins.push_back(emissive.get());
+    }
+    void draw() override
+    {
+        const FlowVal bc = base->val(), rg = rough->val(), mt = metal->val(), nm = normal->val(), em = emissive->val();
+        g_PBR.baseColor.tex = bc.tex;
+        g_PBR.baseColor.texture = bc.path;
+        g_PBR.baseColor.color = dm::float4(bc.r, bc.g, bc.b, 1.f);
+        g_PBR.roughness = rg.s;
+        g_PBR.metalness = mt.s;
+        g_PBR.normal.tex = nm.tex;
+        g_PBR.normal.texture = nm.path;
+        g_PBR.emissive.tex = em.tex;
+        g_PBR.emissive.texture = em.path;
+        g_PBR.emissive.color = dm::float4(em.r, em.g, em.b, 1.f);
+    }
+};
+
+static MaterialGraph GraphFromFlow(ImFlow::ImNodeFlow& flow)
+{
+    MaterialGraph g;
+    std::unordered_map<ImFlow::Pin*, std::pair<int, int>> pinMap;
+    for (auto& [uid, node] : flow.getNodes())
+    {
+        auto* mn = dynamic_cast<MatFlowNode*>(node.get());
+        if (!mn) continue;
+        MatNode n;
+        n.id = int(uid);
+        n.type = mn->type;
+        n.texture = mn->texture;
+        n.color = dm::float4(mn->color[0], mn->color[1], mn->color[2], mn->color[3]);
+        n.value = mn->value;
+        n.op = mn->op;
+        n.defBaseColor = dm::float4(mn->defBase[0], mn->defBase[1], mn->defBase[2], mn->defBase[3]);
+        n.defRoughness = mn->defRough;
+        n.defMetalness = mn->defMetal;
+        n.defEmissive = dm::float4(mn->defEmissive[0], mn->defEmissive[1], mn->defEmissive[2], mn->defEmissive[3]);
+        const ImVec2 p = mn->getPos();
+        n.x = p.x; n.y = p.y;
+        g.nodes.push_back(n);
+        g.nextId = std::max(g.nextId, n.id + 1);
+        for (size_t i = 0; i < mn->outs.size(); i++) pinMap[mn->outs[i]] = { n.id, int(i) };
+        for (size_t i = 0; i < mn->ins.size(); i++) pinMap[mn->ins[i]] = { n.id, int(i) + 50 };
+    }
+    for (auto& wl : flow.getLinks())
+    {
+        auto l = wl.lock();
+        if (!l) continue;
+        auto fo = pinMap.find(l->left());
+        auto fi = pinMap.find(l->right());
+        if (fo == pinMap.end() || fi == pinMap.end()) continue;
+        MatLink ml;
+        ml.id = g.nextId++;
+        ml.fromNode = fo->second.first;
+        ml.fromPin = fo->second.second;
+        ml.toNode = fi->second.first;
+        ml.toPin = fi->second.second - 50;
+        g.links.push_back(ml);
+    }
+    return g;
 }
 
 static void SaveToFile(const MaterialGraph& g, const std::string& path)
@@ -133,163 +319,80 @@ int main(int argc, char** argv)
 {
     const std::string path = argc > 1 ? argv[1] : "material.material";
     const std::filesystem::path rootDir = ExeDir().parent_path();
-    MaterialGraph graph;
-    {
-        std::ifstream in(path);
-        if (in.good())
-        {
-            std::stringstream ss;
-            ss << in.rdbuf();
-            const std::string text = ss.str();
-            Json::Value root;
-            Json::CharReaderBuilder builder;
-            std::string errs;
-            std::istringstream iss(text);
-            if (Json::parseFromStream(builder, iss, &root, &errs) && root.isObject())
-                graph = LoadGraph(root);
-        }
-    }
-    if (graph.nodes.empty())
-        AddNode(graph, MatNodeType::Output, 400, 100);
-
-    std::vector<MaterialGraph> undoStack, redoStack;
-    auto pushUndo = [&]()
-    {
-        undoStack.push_back(graph);
-        if (undoStack.size() > 64)
-            undoStack.erase(undoStack.begin());
-        redoStack.clear();
-        g_Revision++;
-    };
-    MaterialGraph editSnapshot;
-    bool editing = false;
-    auto trackEdit = [&]()
-    {
-        if (ImGui::IsItemActivated())
-        {
-            editSnapshot = graph;
-            editing = true;
-        }
-        if (editing && ImGui::IsItemDeactivatedAfterEdit())
-        {
-            undoStack.push_back(editSnapshot);
-            if (undoStack.size() > 64)
-                undoStack.erase(undoStack.begin());
-            redoStack.clear();
-            editing = false;
-            g_Revision++;
-        }
-    };
-
-    struct Clipboard
-    {
-        std::vector<MatNode> nodes;
-        std::vector<MatLink> links;
-    };
-    Clipboard clipboard;
-    auto copyNodes = [&](const std::vector<int>& ids)
-    {
-        clipboard.nodes.clear();
-        clipboard.links.clear();
-        for (int id : ids)
-            if (const MatNode* n = FindNode(graph, id))
-                clipboard.nodes.push_back(*n);
-        for (const auto& l : graph.links)
-            if (std::find(ids.begin(), ids.end(), l.fromNode) != ids.end() &&
-                std::find(ids.begin(), ids.end(), l.toNode) != ids.end())
-                clipboard.links.push_back(l);
-    };
-    auto pasteClipboard = [&](float px, float py)
-    {
-        if (clipboard.nodes.empty())
-            return;
-        pushUndo();
-        std::unordered_map<int, int> remap;
-        const float ox = clipboard.nodes[0].x, oy = clipboard.nodes[0].y;
-        for (auto n : clipboard.nodes)
-        {
-            const int nid = graph.nextId++;
-            remap[n.id] = nid;
-            n.id = nid;
-            n.x = px + (n.x - ox);
-            n.y = py + (n.y - oy);
-            graph.nodes.push_back(n);
-        }
-        for (auto l : clipboard.links)
-        {
-            l.id = graph.nextId++;
-            l.fromNode = remap[l.fromNode];
-            l.toNode = remap[l.toNode];
-            graph.links.push_back(l);
-        }
-    };
-    auto deleteNode = [&](int id)
-    {
-        pushUndo();
-        graph.nodes.erase(std::remove_if(graph.nodes.begin(), graph.nodes.end(),
-            [&](const MatNode& n) { return n.id == id; }), graph.nodes.end());
-        graph.links.erase(std::remove_if(graph.links.begin(), graph.links.end(),
-            [&](const MatLink& l) { return l.fromNode == id || l.toNode == id; }), graph.links.end());
-    };
-    auto disconnectNode = [&](int id)
-    {
-        pushUndo();
-        graph.links.erase(std::remove_if(graph.links.begin(), graph.links.end(),
-            [&](const MatLink& l) { return l.fromNode == id || l.toNode == id; }), graph.links.end());
-    };
-    int contextNode = -1;
-    bool openNodeCtx = false, openAddCtx = false;
 
     if (!glfwInit())
-    {
-        std::fprintf(stderr, "material_editor: glfwInit failed\n");
         return 1;
-    }
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 2);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-    glfwWindowHint(GLFW_DEPTH_BITS, 24);
-    GLFWwindow* window = glfwCreateWindow(1100, 700, ("Material Editor - " + graph.name).c_str(), nullptr, nullptr);
+    GLFWwindow* window = glfwCreateWindow(1200, 750, ("Material Editor - " + path).c_str(), nullptr, nullptr);
     if (!window)
     {
-        std::fprintf(stderr, "material_editor: glfwCreateWindow failed\n");
         glfwTerminate();
         return 1;
     }
-    std::fprintf(stderr, "material_editor: window created\n");
     glfwMakeContextCurrent(window);
     glfwSwapInterval(1);
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr;
-    ApplyTheme();
+    ImGui::StyleColorsDark();
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init("#version 150");
 
-    ed::Config config;
-    config.SettingsFile = nullptr;
-    ed::EditorContext* ctx = ed::CreateEditor(&config);
-    ed::SetCurrentEditor(ctx);
-    ed::Style& st = ed::GetStyle();
-    st.PinRadius = 8.f;
-    st.PinCorners = 4.f;
-    st.NodeRounding = 4.f;
-    st.Colors[ed::StyleColor_Bg] = ImVec4(0.086f, 0.090f, 0.098f, 1.f);
-    st.Colors[ed::StyleColor_Grid] = ImVec4(0.16f, 0.17f, 0.18f, 0.35f);
-    st.Colors[ed::StyleColor_NodeBg] = ImVec4(0.130f, 0.137f, 0.148f, 1.f);
-    st.Colors[ed::StyleColor_NodeBorder] = ImVec4(0.22f, 0.24f, 0.26f, 1.f);
-    st.Colors[ed::StyleColor_SelNodeBorder] = ImVec4(0.260f, 0.720f, 0.350f, 1.f);
-    st.Colors[ed::StyleColor_HovNodeBorder] = ImVec4(0.300f, 0.800f, 0.400f, 1.f);
-    st.Colors[ed::StyleColor_PinRect] = ImVec4(0.160f, 0.400f, 0.220f, 1.f);
-    st.Colors[ed::StyleColor_PinRectBorder] = ImVec4(0.260f, 0.720f, 0.350f, 1.f);
-    st.Colors[ed::StyleColor_HovLinkBorder] = ImVec4(0.300f, 0.800f, 0.400f, 1.f);
-    st.Colors[ed::StyleColor_SelLinkBorder] = ImVec4(0.260f, 0.720f, 0.350f, 1.f);
-    st.Colors[ed::StyleColor_Flow] = ImVec4(0.260f, 0.720f, 0.350f, 1.f);
-    st.Colors[ed::StyleColor_FlowMarker] = ImVec4(0.300f, 0.800f, 0.400f, 1.f);
-    ed::SetCurrentEditor(ctx);
-    for (const auto& n : graph.nodes)
-        ed::SetNodePosition(ed::NodeId(n.id), ImVec2(n.x, n.y));
+    ImFlow::ImNodeFlow flow("MaterialGraph");
+
+    MaterialGraph initial;
+    {
+        std::ifstream in(path);
+        if (in.good())
+        {
+            std::stringstream ss;
+            ss << in.rdbuf();
+            Json::Value root;
+            Json::CharReaderBuilder builder;
+            std::string errs;
+            std::istringstream iss(ss.str());
+            if (Json::parseFromStream(builder, iss, &root, &errs) && root.isObject())
+                initial = LoadGraph(root);
+        }
+    }
+
+    auto addNodeByType = [&](MatNodeType t, const ImVec2& pos, const MatNode* src) -> MatFlowNode*
+    {
+        MatFlowNode* mn = nullptr;
+        if (t == MatNodeType::Texture) mn = flow.addNode<TextureNode>(pos).get();
+        else if (t == MatNodeType::Color) mn = flow.addNode<ColorNode>(pos).get();
+        else if (t == MatNodeType::Float) mn = flow.addNode<FloatNode>(pos).get();
+        else if (t == MatNodeType::Math) mn = flow.addNode<MathNode>(pos).get();
+        else if (t == MatNodeType::Split) mn = flow.addNode<SplitNode>(pos).get();
+        else if (t == MatNodeType::Combine) mn = flow.addNode<CombineNode>(pos).get();
+        else if (t == MatNodeType::OneMinus) mn = flow.addNode<UnaryNode>(pos, MatNodeType::OneMinus).get();
+        else if (t == MatNodeType::Clamp) mn = flow.addNode<UnaryNode>(pos, MatNodeType::Clamp).get();
+        else mn = flow.addNode<OutputNode>(pos).get();
+        if (src && mn)
+        {
+            mn->texture = src->texture;
+            mn->color[0] = src->color.x; mn->color[1] = src->color.y; mn->color[2] = src->color.z; mn->color[3] = src->color.w;
+            mn->value = src->value;
+            mn->op = src->op;
+        }
+        return mn;
+    };
+
+    std::unordered_map<int, MatFlowNode*> byId;
+    for (const auto& n : initial.nodes)
+        byId[n.id] = addNodeByType(n.type, ImVec2(n.x, n.y), &n);
+    for (const auto& l : initial.links)
+    {
+        auto* fn = byId.count(l.fromNode) ? byId[l.fromNode] : nullptr;
+        auto* tn = byId.count(l.toNode) ? byId[l.toNode] : nullptr;
+        if (fn && tn && l.fromPin < (int)fn->outs.size() && l.toPin < (int)tn->ins.size())
+            fn->outs[l.fromPin]->createLink(tn->ins[l.toPin]);
+    }
+    if (initial.nodes.empty())
+        flow.addNode<OutputNode>(ImVec2(400, 100));
 
     while (!glfwWindowShouldClose(window))
     {
@@ -303,23 +406,6 @@ int main(int argc, char** argv)
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
 
-        if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z) && !undoStack.empty())
-        {
-            redoStack.push_back(graph);
-            graph = undoStack.back();
-            undoStack.pop_back();
-            for (const auto& n : graph.nodes)
-                ed::SetNodePosition(ed::NodeId(n.id), ImVec2(n.x, n.y));
-        }
-        else if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y) && !redoStack.empty())
-        {
-            undoStack.push_back(graph);
-            graph = redoStack.back();
-            redoStack.pop_back();
-            for (const auto& n : graph.nodes)
-                ed::SetNodePosition(ed::NodeId(n.id), ImVec2(n.x, n.y));
-        }
-
         ImGui::SetNextWindowPos(ImVec2(0, 0));
         ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
         ImGui::Begin("Material Editor", nullptr,
@@ -328,7 +414,7 @@ int main(int argc, char** argv)
         ImGui::SameLine();
         if (ImGui::Button("Save"))
         {
-            SaveToFile(graph, path);
+            SaveToFile(GraphFromFlow(flow), path);
             std::remove((path + ".live").c_str());
             g_LastLiveRev = g_Revision;
         }
@@ -349,416 +435,31 @@ int main(int argc, char** argv)
                     continue;
                 if (ImGui::MenuItem(names[i]))
                 {
-                    pushUndo();
-                    AddNode(graph, types[i], 100, 100 + i * 60);
+                    addNodeByType(types[i], flow.screen2grid(ImGui::GetIO().MousePos), nullptr);
+                    g_Revision++;
                 }
             }
             ImGui::EndPopup();
         }
         ImGui::Separator();
 
-        ImGui::BeginChild("PreviewPane", ImVec2(340, 0), true);
+        ImGui::BeginChild("PreviewPane", ImVec2(300, 0), true);
         ImGui::TextDisabled("Material preview");
         {
-            const MatPBR pv = EvaluatePBR(graph);
             GLuint th = 0;
-            if (pv.baseColor.tex && !pv.baseColor.texture.empty())
-                th = GetThumb((rootDir / pv.baseColor.texture).generic_string());
+            if (g_PBR.baseColor.tex && !g_PBR.baseColor.texture.empty())
+                th = GetThumb((rootDir / g_PBR.baseColor.texture).generic_string());
             if (th)
                 ImGui::Image((ImTextureID)(intptr_t)th, ImVec2(220, 220));
             else
-                ImGui::ColorButton("##flat", ImVec4(pv.baseColor.color.x, pv.baseColor.color.y, pv.baseColor.color.z, 1.f),
+                ImGui::ColorButton("##flat", ImVec4(g_PBR.baseColor.color.x, g_PBR.baseColor.color.y, g_PBR.baseColor.color.z, 1.f),
                     ImGuiColorEditFlags_NoTooltip, ImVec2(220, 220));
-            ImGui::Text("rough %.2f  metal %.2f", pv.roughness, pv.metalness);
-        }
-        ImGui::Separator();
-        {
-            ed::NodeId sel[1];
-            if (ed::GetSelectedNodes(sel, 1) > 0)
-            {
-                MatNode* sn = nullptr;
-                for (auto& nn : graph.nodes)
-                    if (nn.id == int(sel[0].Get()))
-                        sn = &nn;
-                if (sn)
-                {
-                    ImGui::Text("Node #%d", sn->id);
-                    if (sn->type == MatNodeType::Texture)
-                    {
-                        char buf[512];
-                        snprintf(buf, sizeof(buf), "%s", sn->texture.c_str());
-                        ImGui::PushItemWidth(-1);
-                        if (ImGui::InputText("Path", buf, sizeof(buf)))
-                            sn->texture = buf;
-                        trackEdit();
-                        ImGui::PopItemWidth();
-                    }
-                    else if (sn->type == MatNodeType::Color)
-                    {
-                        ImGui::ColorEdit4("Color", &sn->color.x, ImGuiColorEditFlags_AlphaBar);
-                        trackEdit();
-                    }
-                    else if (sn->type == MatNodeType::Float)
-                    {
-                        ImGui::DragFloat("Value", &sn->value, 0.01f, 0.f, 1.f);
-                        trackEdit();
-                    }
-                    else if (sn->type == MatNodeType::Math)
-                    {
-                        const char* ops[] = { "Add", "Multiply", "Lerp", "Power" };
-                        ImGui::Combo("Op", &sn->op, ops, 4);
-                        trackEdit();
-                    }
-                    else if (sn->type == MatNodeType::Output)
-                    {
-                        ImGui::ColorEdit3("BaseColor", &sn->defBaseColor.x, ImGuiColorEditFlags_NoInputs);
-                        trackEdit();
-                        ImGui::DragFloat("Roughness", &sn->defRoughness, 0.01f, 0.f, 1.f);
-                        trackEdit();
-                        ImGui::DragFloat("Metalness", &sn->defMetalness, 0.01f, 0.f, 1.f);
-                        trackEdit();
-                        ImGui::ColorEdit3("Emissive", &sn->defEmissive.x, ImGuiColorEditFlags_NoInputs);
-                        trackEdit();
-                    }
-                }
-            }
-            else
-                ImGui::TextDisabled("Select a node to edit");
+            ImGui::Text("rough %.2f  metal %.2f", g_PBR.roughness, g_PBR.metalness);
         }
         ImGui::EndChild();
         ImGui::SameLine();
 
-        ed::Begin("NodeCanvas");
-        for (auto& n : graph.nodes)
-        {
-            ed::BeginNode(ed::NodeId(n.id));
-            const char* typeName[] = { "Texture", "Color", "Float", "Math", "Output", "Split", "Combine", "OneMinus", "Clamp" };
-            ImGui::Text("%s #%d", typeName[int(n.type)], n.id);
-            {
-                const ImVec2 p = ImGui::GetCursorScreenPos();
-                const float w = 150.f;
-                ImGui::GetWindowDrawList()->AddLine(ImVec2(p.x, p.y + 1), ImVec2(p.x + w, p.y + 1), IM_COL32(60, 255, 120, 120), 1.f);
-                ImGui::Dummy(ImVec2(w, 3));
-            }
-            if (n.type == MatNodeType::Texture)
-            {
-                ImGui::Text("RGBA");
-                ImGui::SameLine();
-                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
-                ImGui::Dummy(ImVec2(12, 12));
-                ed::EndPin();
-                if (!n.texture.empty())
-                {
-                    const GLuint thumb = GetThumb((rootDir / n.texture).generic_string());
-                    if (thumb)
-                        ImGui::Image((ImTextureID)(intptr_t)thumb, ImVec2(64, 64));
-                }
-            }
-            else if (n.type == MatNodeType::Color)
-            {
-                ImGui::Text("RGB");
-                ImGui::SameLine();
-                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
-                ImGui::Dummy(ImVec2(12, 12));
-                ed::EndPin();
-            }
-            else if (n.type == MatNodeType::Float)
-            {
-                ImGui::Text("Value");
-                ImGui::SameLine();
-                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
-                ImGui::Dummy(ImVec2(12, 12));
-                ed::EndPin();
-            }
-            else if (n.type == MatNodeType::Math)
-            {
-                ed::BeginPin(InPin(n.id, 0), ed::PinKind::Input);
-                ImGui::Dummy(ImVec2(12, 12));
-                ed::EndPin();
-                ImGui::SameLine();
-                ImGui::Text("A");
-                ed::BeginPin(InPin(n.id, 1), ed::PinKind::Input);
-                ImGui::Dummy(ImVec2(12, 12));
-                ed::EndPin();
-                ImGui::SameLine();
-                ImGui::Text("B");
-                ImGui::Text("Out");
-                ImGui::SameLine();
-                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
-                ImGui::Dummy(ImVec2(12, 12));
-                ed::EndPin();
-            }
-            else if (n.type == MatNodeType::Split)
-            {
-                ed::BeginPin(InPin(n.id, 0), ed::PinKind::Input);
-                ImGui::Dummy(ImVec2(12, 12));
-                ed::EndPin();
-                ImGui::SameLine();
-                ImGui::Text("RGB");
-                ImGui::Text("R");
-                ImGui::SameLine();
-                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
-                ImGui::Dummy(ImVec2(12, 12));
-                ed::EndPin();
-                ImGui::Text("G");
-                ImGui::SameLine();
-                ed::BeginPin(OutPin(n.id, 1), ed::PinKind::Output);
-                ImGui::Dummy(ImVec2(12, 12));
-                ed::EndPin();
-                ImGui::Text("B");
-                ImGui::SameLine();
-                ed::BeginPin(OutPin(n.id, 2), ed::PinKind::Output);
-                ImGui::Dummy(ImVec2(12, 12));
-                ed::EndPin();
-            }
-            else if (n.type == MatNodeType::Combine)
-            {
-                ed::BeginPin(InPin(n.id, 0), ed::PinKind::Input);
-                ImGui::Dummy(ImVec2(12, 12));
-                ed::EndPin();
-                ImGui::SameLine();
-                ImGui::Text("R");
-                ed::BeginPin(InPin(n.id, 1), ed::PinKind::Input);
-                ImGui::Dummy(ImVec2(12, 12));
-                ed::EndPin();
-                ImGui::SameLine();
-                ImGui::Text("G");
-                ed::BeginPin(InPin(n.id, 2), ed::PinKind::Input);
-                ImGui::Dummy(ImVec2(12, 12));
-                ed::EndPin();
-                ImGui::SameLine();
-                ImGui::Text("B");
-                ImGui::Text("RGB");
-                ImGui::SameLine();
-                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
-                ImGui::Dummy(ImVec2(12, 12));
-                ed::EndPin();
-            }
-            else if (n.type == MatNodeType::OneMinus || n.type == MatNodeType::Clamp)
-            {
-                ed::BeginPin(InPin(n.id, 0), ed::PinKind::Input);
-                ImGui::Dummy(ImVec2(12, 12));
-                ed::EndPin();
-                ImGui::SameLine();
-                ImGui::Text("X");
-                ImGui::Text(n.type == MatNodeType::OneMinus ? "1-X" : "clamp");
-                ImGui::SameLine();
-                ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
-                ImGui::Dummy(ImVec2(12, 12));
-                ed::EndPin();
-            }
-            else if (n.type == MatNodeType::Output)
-            {
-                const char* ins[] = { "BaseColor", "Roughness", "Metalness", "Normal", "Emissive" };
-                for (int i = 0; i < 5; i++)
-                {
-                    ed::BeginPin(InPin(n.id, i), ed::PinKind::Input);
-                    ImGui::Dummy(ImVec2(12, 12));
-                    ed::EndPin();
-                    ImGui::SameLine();
-                    ImGui::Text("%s", ins[i]);
-                    bool connected = false;
-                    for (const auto& l : graph.links)
-                        if (l.toNode == n.id && l.toPin == i)
-                            connected = true;
-                    if (!connected)
-                    {
-                        ImGui::SameLine();
-                        if (i == 0 || i == 4)
-                        {
-                            const dm::float4& c = (i == 0) ? n.defBaseColor : n.defEmissive;
-                            ImGui::TextDisabled("[%.2f %.2f %.2f]", c.x, c.y, c.z);
-                        }
-                        else if (i == 1)
-                            ImGui::TextDisabled("%.2f", n.defRoughness);
-                        else if (i == 2)
-                            ImGui::TextDisabled("%.2f", n.defMetalness);
-                    }
-                }
-            }
-            ed::EndNode();
-            const ImVec2 pos = ed::GetNodePosition(ed::NodeId(n.id));
-            n.x = pos.x;
-            n.y = pos.y;
-        }
-        for (const auto& l : graph.links)
-            ed::Link(ed::LinkId(l.id), OutPin(l.fromNode, l.fromPin), InPin(l.toNode, l.toPin), ImVec4(0.260f, 0.720f, 0.350f, 1.f), 2.f);
-
-        if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C))
-        {
-            std::vector<int> ids;
-            const ed::NodeId hov = ed::GetHoveredNode();
-            if (hov.Get())
-                ids.push_back(int(hov.Get()));
-            else
-            {
-                ed::NodeId sel[64];
-                const int n = ed::GetSelectedNodes(sel, 64);
-                for (int i = 0; i < n; i++)
-                    ids.push_back(int(sel[i].Get()));
-            }
-            if (!ids.empty())
-                copyNodes(ids);
-        }
-        else if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V))
-        {
-            const ImVec2 mp = ed::ScreenToCanvas(ImGui::GetIO().MousePos);
-            pasteClipboard(mp.x, mp.y);
-        }
-        const ImVec2 rclick = ImGui::GetIO().MouseClickedPos[ImGuiMouseButton_Right];
-        const float rdx = ImGui::GetIO().MousePos.x - rclick.x;
-        const float rdy = ImGui::GetIO().MousePos.y - rclick.y;
-        if (ImGui::IsMouseReleased(ImGuiMouseButton_Right) && (rdx * rdx + rdy * rdy) < 25.f)
-        {
-            const ed::LinkId hovLink = ed::GetHoveredLink();
-            const ed::NodeId hov = ed::GetHoveredNode();
-            if (hovLink.Get())
-            {
-                pushUndo();
-                graph.links.erase(std::remove_if(graph.links.begin(), graph.links.end(),
-                    [&](const MatLink& l) { return l.id == int(hovLink.Get()); }), graph.links.end());
-            }
-            else if (hov.Get())
-            {
-                contextNode = int(hov.Get());
-                openNodeCtx = true;
-            }
-            else
-                openAddCtx = true;
-        }
-
-        ed::PinId startId = 0, endId = 0;
-        if (ed::QueryNewLink(&startId, &endId))
-        {
-            int s = int(startId.Get());
-            int e = int(endId.Get());
-            if (s % 100 >= 50 && e % 100 < 50)
-                std::swap(s, e);
-            const int fn = s / 100, fp = s % 100, tn = e / 100, tp = (e % 100) - 50;
-            if (s % 100 < 50 && e % 100 >= 50 && fn != tn)
-            {
-                pushUndo();
-                graph.links.erase(std::remove_if(graph.links.begin(), graph.links.end(),
-                    [&](const MatLink& l) { return l.toNode == tn && l.toPin == tp; }), graph.links.end());
-                MatLink l;
-                l.id = graph.nextId++;
-                l.fromNode = fn;
-                l.fromPin = fp;
-                l.toNode = tn;
-                l.toPin = tp;
-                graph.links.push_back(l);
-                ed::AcceptNewItem();
-            }
-            else
-                ed::RejectNewItem();
-        }
-        ed::LinkId deletedLink = 0;
-        if (ed::QueryDeletedLink(&deletedLink))
-        {
-            pushUndo();
-            graph.links.erase(std::remove_if(graph.links.begin(), graph.links.end(),
-                [&](const MatLink& l) { return l.id == int(deletedLink.Get()); }), graph.links.end());
-            ed::AcceptNewItem();
-        }
-        ed::NodeId deletedNode = 0;
-        if (ed::QueryDeletedNode(&deletedNode))
-        {
-            pushUndo();
-            const int id = int(deletedNode.Get());
-            graph.nodes.erase(std::remove_if(graph.nodes.begin(), graph.nodes.end(),
-                [&](const MatNode& n) { return n.id == id; }), graph.nodes.end());
-            graph.links.erase(std::remove_if(graph.links.begin(), graph.links.end(),
-                [&](const MatLink& l) { return l.fromNode == id || l.toNode == id; }), graph.links.end());
-            ed::AcceptNewItem();
-        }
-        ed::End();
-
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
-        {
-            const ed::PinId hp = ed::GetHoveredPin();
-            if (hp.Get())
-            {
-                const int p = int(hp.Get());
-                if (g_PendingPin < 0)
-                    g_PendingPin = p;
-                else if ((g_PendingPin % 100 < 50) != (p % 100 < 50))
-                {
-                    const int out = (g_PendingPin % 100 < 50) ? g_PendingPin : p;
-                    const int in = (g_PendingPin % 100 < 50) ? p : g_PendingPin;
-                    const int fn = out / 100, fp = out % 100, tn = in / 100, tp = (in % 100) - 50;
-                    if (fn != tn)
-                    {
-                        pushUndo();
-                        graph.links.erase(std::remove_if(graph.links.begin(), graph.links.end(),
-                            [&](const MatLink& l) { return l.toNode == tn && l.toPin == tp; }), graph.links.end());
-                        MatLink l;
-                        l.id = graph.nextId++;
-                        l.fromNode = fn;
-                        l.fromPin = fp;
-                        l.toNode = tn;
-                        l.toPin = tp;
-                        graph.links.push_back(l);
-                    }
-                    g_PendingPin = -1;
-                }
-                else
-                    g_PendingPin = p;
-            }
-            else
-                g_PendingPin = -1;
-        }
-        if (g_PendingPin >= 0)
-            ImGui::TextDisabled("Click an %s pin to connect (Esc cancels)", (g_PendingPin % 100 < 50) ? "input" : "output");
-        if (ImGui::IsKeyPressed(ImGuiKey_Escape))
-            g_PendingPin = -1;
-
-        if (openAddCtx)
-        {
-            ImGui::SetNextWindowPos(ImGui::GetIO().MousePos, ImGuiCond_Appearing);
-            ImGui::OpenPopup("AddNodeMenu");
-            openAddCtx = false;
-        }
-        if (openNodeCtx)
-        {
-            ImGui::SetNextWindowPos(ImGui::GetIO().MousePos, ImGuiCond_Appearing);
-            ImGui::OpenPopup("NodeContext");
-            openNodeCtx = false;
-        }
-        if (ImGui::BeginPopup("NodeContext"))
-        {
-            if (ImGui::MenuItem("Copy"))
-                copyNodes({ contextNode });
-            if (ImGui::MenuItem("Duplicate"))
-            {
-                copyNodes({ contextNode });
-                if (const MatNode* n = FindNode(graph, contextNode))
-                    pasteClipboard(n->x + 40, n->y + 40);
-            }
-            if (ImGui::MenuItem("Disconnect All"))
-                disconnectNode(contextNode);
-            if (ImGui::MenuItem("Delete"))
-                deleteNode(contextNode);
-            ImGui::EndPopup();
-        }
-
-        const MatPBR p = EvaluatePBR(graph);
-        ImGui::Separator();
-        {
-            ImDrawList* dl = ImGui::GetWindowDrawList();
-            const ImVec2 cur = ImGui::GetCursorScreenPos();
-            const ImVec2 c(cur.x + 28.f, cur.y + 28.f);
-            const float r = 24.f;
-            const ImVec4 base(p.baseColor.color.x, p.baseColor.color.y, p.baseColor.color.z, 1.f);
-            dl->AddCircleFilled(c, r, ImGui::ColorConvertFloat4ToU32(base), 48);
-            const float hl = (1.f - p.roughness) * 0.7f;
-            const ImVec4 hi(base.x + (1.f - base.x) * hl, base.y + (1.f - base.y) * hl, base.z + (1.f - base.z) * hl, 0.85f);
-            dl->AddCircleFilled(ImVec2(c.x - r * 0.35f, c.y - r * 0.35f), r * 0.45f, ImGui::ColorConvertFloat4ToU32(hi), 32);
-            dl->AddCircle(c, r + 2.f, IM_COL32(60, 255, 120, 255), 48, 2.f);
-            ImGui::Dummy(ImVec2(56, 56));
-            ImGui::SameLine();
-            ImGui::Text("rough %.2f  metal %.2f  %s", p.roughness, p.metalness, p.baseColor.tex ? p.baseColor.texture.c_str() : "(constant)");
-        }
-        ImGui::End();
+        flow.update();
 
         if (g_ClosePrompt)
             ImGui::OpenPopup("Unsaved changes");
@@ -767,7 +468,7 @@ int main(int argc, char** argv)
             ImGui::Text("Keep changes to this material?");
             if (ImGui::Button("Keep", ImVec2(120, 0)))
             {
-                SaveToFile(graph, path);
+                SaveToFile(GraphFromFlow(flow), path);
                 std::remove((path + ".live").c_str());
                 g_ClosePrompt = false;
                 glfwSetWindowShouldClose(window, 1);
@@ -786,9 +487,10 @@ int main(int argc, char** argv)
         }
         if (g_Revision != g_LastLiveRev)
         {
-            SaveToFile(graph, path + ".live");
+            SaveToFile(GraphFromFlow(flow), path + ".live");
             g_LastLiveRev = g_Revision;
         }
+        ImGui::End();
 
         ImGui::Render();
         int w, h;
@@ -801,7 +503,6 @@ int main(int argc, char** argv)
     }
 
     std::remove((path + ".live").c_str());
-    ed::DestroyEditor(ctx);
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();
