@@ -571,8 +571,10 @@ int main(int argc, char** argv)
             const ImVec2 mp = ed::ScreenToCanvas(ImGui::GetIO().MousePos);
             pasteClipboard(mp.x, mp.y);
         }
-        const ImVec2 rdelta = ImGui::GetIO().MousePos - ImGui::GetIO().MouseClickedPos[ImGuiMouseButton_Right];
-        if (ImGui::IsMouseReleased(ImGuiMouseButton_Right) && (rdelta.x * rdelta.x + rdelta.y * rdelta.y) < 25.f)
+        const ImVec2 rclick = ImGui::GetIO().MouseClickedPos[ImGuiMouseButton_Right];
+        const float rdx = ImGui::GetIO().MousePos.x - rclick.x;
+        const float rdy = ImGui::GetIO().MousePos.y - rclick.y;
+        if (ImGui::IsMouseReleased(ImGuiMouseButton_Right) && (rdx * rdx + rdy * rdy) < 25.f)
         {
             const ed::LinkId hovLink = ed::GetHoveredLink();
             const ed::NodeId hov = ed::GetHoveredNode();
