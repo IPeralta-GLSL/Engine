@@ -237,12 +237,6 @@ int main(int argc, char** argv)
     };
     int contextNode = -1;
     bool openNodeCtx = false, openAddCtx = false;
-    auto widget = [&](const std::function<void()>& fn)
-    {
-        ed::Suspend();
-        fn();
-        ed::Resume();
-    };
 
     if (!glfwInit())
     {
@@ -400,7 +394,8 @@ int main(int argc, char** argv)
                 char buf[512];
                 snprintf(buf, sizeof(buf), "%s", n.texture.c_str());
                 ImGui::PushItemWidth(160);
-                widget([&]() { if (ImGui::InputText("##tex", buf, sizeof(buf))) n.texture = buf; });
+                if (ImGui::InputText("##tex", buf, sizeof(buf)))
+                    n.texture = buf;
                 trackEdit();
                 ImGui::PopItemWidth();
                 if (!n.texture.empty())
@@ -417,7 +412,7 @@ int main(int argc, char** argv)
                 ed::BeginPin(OutPin(n.id, 0), ed::PinKind::Output);
                 ImGui::Dummy(ImVec2(12, 12));
                 ed::EndPin();
-                widget([&]() { ImGui::ColorEdit4("##col", &n.color.x, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar); });
+                ImGui::ColorEdit4("##col", &n.color.x, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar);
                 trackEdit();
             }
             else if (n.type == MatNodeType::Float)
@@ -428,7 +423,7 @@ int main(int argc, char** argv)
                 ImGui::Dummy(ImVec2(12, 12));
                 ed::EndPin();
                 ImGui::PushItemWidth(120);
-                widget([&]() { ImGui::DragFloat("##val", &n.value, 0.01f, 0.f, 1.f); });
+                ImGui::DragFloat("##val", &n.value, 0.01f, 0.f, 1.f);
                 trackEdit();
                 ImGui::PopItemWidth();
             }
@@ -451,7 +446,7 @@ int main(int argc, char** argv)
                 ed::EndPin();
                 const char* ops[] = { "Add", "Multiply", "Lerp", "Power" };
                 ImGui::PushItemWidth(110);
-                widget([&]() { ImGui::Combo("##op", &n.op, ops, 4); });
+                ImGui::Combo("##op", &n.op, ops, 4);
                 trackEdit();
                 ImGui::PopItemWidth();
             }
@@ -532,19 +527,16 @@ int main(int argc, char** argv)
                     {
                         ImGui::SameLine();
                         ImGui::PushItemWidth(90);
-                        widget([&]()
-                        {
-                            if (i == 0)
-                                ImGui::ColorEdit3("##db", &n.defBaseColor.x, ImGuiColorEditFlags_NoInputs);
-                            else if (i == 1)
-                                ImGui::DragFloat("##dr", &n.defRoughness, 0.01f, 0.f, 1.f, "%.2f");
-                            else if (i == 2)
-                                ImGui::DragFloat("##dm", &n.defMetalness, 0.01f, 0.f, 1.f, "%.2f");
-                            else if (i == 4)
-                                ImGui::ColorEdit3("##de", &n.defEmissive.x, ImGuiColorEditFlags_NoInputs);
-                            else
-                                ImGui::TextDisabled("(texture)");
-                        });
+                        if (i == 0)
+                            ImGui::ColorEdit3("##db", &n.defBaseColor.x, ImGuiColorEditFlags_NoInputs);
+                        else if (i == 1)
+                            ImGui::DragFloat("##dr", &n.defRoughness, 0.01f, 0.f, 1.f, "%.2f");
+                        else if (i == 2)
+                            ImGui::DragFloat("##dm", &n.defMetalness, 0.01f, 0.f, 1.f, "%.2f");
+                        else if (i == 4)
+                            ImGui::ColorEdit3("##de", &n.defEmissive.x, ImGuiColorEditFlags_NoInputs);
+                        else
+                            ImGui::TextDisabled("(texture)");
                         trackEdit();
                         ImGui::PopItemWidth();
                     }
@@ -579,7 +571,8 @@ int main(int argc, char** argv)
             const ImVec2 mp = ed::ScreenToCanvas(ImGui::GetIO().MousePos);
             pasteClipboard(mp.x, mp.y);
         }
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+        const ImVec2 rdelta = ImGui::GetIO().MousePos - ImGui::GetIO().MouseClickedPos[ImGuiMouseButton_Right];
+        if (ImGui::IsMouseReleased(ImGuiMouseButton_Right) && (rdelta.x * rdelta.x + rdelta.y * rdelta.y) < 25.f)
         {
             const ed::LinkId hovLink = ed::GetHoveredLink();
             const ed::NodeId hov = ed::GetHoveredNode();
