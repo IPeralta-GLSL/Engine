@@ -182,12 +182,12 @@ bool AudioCache::findInCache(const std::filesystem::path & path, std::shared_ptr
 
     std::lock_guard<std::mutex> guard(m_LoadedDataMutex);
 
-    result = m_LoadedAudioData[path.generic_string()];
-    if (result)
+    auto it = m_LoadedAudioData.find(path.generic_string());
+    if (it != m_LoadedAudioData.end() && it->second)
+    {
+        result = it->second;
         return true;
-
-    result = std::make_shared<AudioData const>();
-    m_LoadedAudioData[path.generic_string()] = result;
+    }
     return false;
 }
 
@@ -206,6 +206,8 @@ std::shared_ptr<AudioData const> AudioCache::LoadFromFile(const std::filesystem:
     if ((audio = loadAudioFile (path)))
     {
         sendAudioLoadedMessage(audio, path.generic_string().c_str());
+        std::lock_guard<std::mutex> guard(m_LoadedDataMutex);
+        m_LoadedAudioData[path.generic_string()] = audio;
     }
     return audio;
 }
@@ -222,6 +224,8 @@ std::shared_ptr<AudioData const> AudioCache::LoadFromFileAsync(const std::filesy
         if ((audio = loadAudioFile(path)))
         {
             sendAudioLoadedMessage(audio, path.generic_string().c_str());
+            std::lock_guard<std::mutex> guard(m_LoadedDataMutex);
+            m_LoadedAudioData[path.generic_string()] = audio;
         }
     });
     return audio;

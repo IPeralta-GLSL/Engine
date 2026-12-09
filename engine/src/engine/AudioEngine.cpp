@@ -24,23 +24,20 @@
 #include <donut/engine/AudioCache.h>
 #include <donut/core/log.h>
 
-#ifdef WIN32
-#include <xaudio2.h>
-#include <xaudio2fx.h>
-#include <x3daudio.h>
+#ifdef DONUT_WITH_AUDIO
+#include <fmod.hpp>
+#include <fmod_errors.h>
 #endif
 
 #include <cassert>
 #include <chrono>
 #include <list>
-#include <map>
+#include <mutex>
 #include <thread>
-#include <unordered_map>
 
 using namespace donut;
 using namespace donut::math;
 
-// lock-free container for safe asynchronous manipulation of small data items
 template <typename T> class Lockfree
 {
 public:
@@ -57,38 +54,13 @@ public:
 
 private:
 
-    T value[2];  // read/write data container
-    volatile bool toggle; // toggle pointing at safe-to-read value
+    T value[2];
+    volatile bool toggle;
 };
 
 namespace donut::engine::audio
 {
 
-static uint32_t makeKey(std::shared_ptr<AudioData const> sample)
-{
-    if (!sample || !sample->valid())
-        return 0;
-    if (sample->nchannels > (2^8-1))
-        return 0;
-
-    union KeyGen
-    {
-        struct PCM
-        {
-            uint32_t tag      : 8,
-                     channels : 8,
-                     bps      : 8;
-        } pcm;
-        uint32_t value;
-    } key = { { 0 } };
-
-    key.pcm.tag = (uint8_t)AudioData::Format::WAVE_PCM_INTEGER;
-    key.pcm.channels = sample->nchannels;
-    key.pcm.bps = sample->bitsPerSample;
-    return key.value;
-}
-
-// virtual PIMPL base
 class Engine::Implementation
 {
 public:
@@ -119,373 +91,204 @@ protected:
     Options m_options;
 };
 
+#ifdef DONUT_WITH_AUDIO
 
-//
-// Windows XAudio2 implementation
-//
-
-#ifdef WIN32
-
-// Xaudio2 helpers
-
-inline void getFormatEX(std::shared_ptr<AudioData const> sample, WAVEFORMATEX * wfmtx)
+static bool fmodOk(FMOD_RESULT result, char const * what)
 {
-    wfmtx->wFormatTag = WAVE_FORMAT_PCM;
-    wfmtx->nChannels = sample->nchannels;
-    wfmtx->nSamplesPerSec = sample->sampleRate;
-    wfmtx->nAvgBytesPerSec = sample->byteRate;
-    wfmtx->nBlockAlign = sample->blockAlignment;
-    wfmtx->wBitsPerSample = sample->bitsPerSample;
-    wfmtx->cbSize = 0;
-}
-
-static bool setOutputVoice(IXAudio2SubmixVoice * submix, IXAudio2SourceVoice * source)
-{
-    XAUDIO2_SEND_DESCRIPTOR sendDescriptors[1];
-    sendDescriptors[0].Flags = XAUDIO2_SEND_USEFILTER;
-    sendDescriptors[0].pOutputVoice = submix;
-    const XAUDIO2_VOICE_SENDS sendList = { 1, sendDescriptors };
-
-    HRESULT hr;
-    if (FAILED(hr = source->SetOutputVoices(&sendList))) {
-        log::warning("AudioEngine : Xaudio2 failed to assign output voice (%08x)", hr);
-        return false;
-    }
-    return true;
-}
-
-static bool computePanMatrix(float pan, int nchannels, float * result)
-{
-    if (!result)
-        return false;
-
-    switch (nchannels)
+    if (result != FMOD_OK)
     {
-        case 1 :
-        {
-            result[0] = pan >= 0.f ? 1.f-pan : 1.f;
-            result[1] = pan <= 0.f ? (-pan -1.f) : 1.f;
-        } break;
-
-        case 2 :
-        {
-            if (-1.f <= pan && pan <= 0.f)
-            {
-                result[0] = .5f * pan + 1.f;    // .5 when pan is -1, 1 when pan is 0
-                result[1] = .5f * -pan;         // .5 when pan is -1, 0 when pan is 0
-                result[2] = 0.f;                //  0 when pan is -1, 0 when pan is 0
-                result[3] = pan + 1.f;          //  0 when pan is -1, 1 when pan is 0
-            }
-            else
-            {
-                result[0] = -pan + 1.f;         //  1 when pan is 0,   0 when pan is 1
-                result[1] = 0.f;                //  0 when pan is 0,   0 when pan is 1
-                result[2] = .5f * pan;          //  0 when pan is 0, .5f when pan is 1
-                result[3] = .5f * -pan + 1.f;   //  1 when pan is 0. .5f when pan is 1
-            }
-        } break;
-
-        default:
-            log::warning("AudioEngine : mono or stereo source data supported only for panning matrix");
-            return false;
+        log::warning("AudioEngine : FMOD %s failed (%s)", what, FMOD_ErrorString(result));
+        return false;
     }
     return true;
 }
 
-static bool applyPan(float pan, IXAudio2SourceVoice * voice, int nchannels)
+static FMOD_VECTOR toFmod(float3 const & v, bool leftHanded)
 {
-    if (!voice)
-        return false;
+    return FMOD_VECTOR{ v.x, v.y, leftHanded ? v.z : -v.z };
+}
 
-    float matrix[16] = { 0.f };
-    if (!computePanMatrix(pan, nchannels, matrix))
-        return false;
-
-    // submix voices are always stereo, so it's safe to always set destination voice channels to 2
-    HRESULT hr;
-    if (FAILED(hr = voice->SetOutputMatrix(nullptr, nchannels, 2, matrix)))
+static FMOD_SOUND_FORMAT soundFormat(uint16_t bitsPerSample)
+{
+    switch (bitsPerSample)
     {
-        log::warning("AudioEngine : failed to set output matrix for voice (%08x)", hr);
-        return false;
+    case 8:  return FMOD_SOUND_FORMAT_PCM8;
+    case 16: return FMOD_SOUND_FORMAT_PCM16;
+    case 24: return FMOD_SOUND_FORMAT_PCM24;
+    case 32: return FMOD_SOUND_FORMAT_PCM32;
+    default: return FMOD_SOUND_FORMAT_PCM16;
     }
-    return true;
 }
 
-class Xaudio2Implementation;
-
-//
-// Xaudio2 effect specialization
-//
-
-struct Xaudio2Effect : public Effect
+struct FmodEffect : public Effect
 {
-    ~Xaudio2Effect() { }
+    ~FmodEffect() { release(); }
 
-    std::weak_ptr<AudioData const> getSample() const override;
+    std::weak_ptr<AudioData const> getSample() const override { return sample; }
 
-    void setVolume(float volume) override;
-    void setPitch(float pitch) override;
-    void setPan(float pan) override;
-    void pause() override;
-    void stop() override;
-    float played() override;
-    void setEffectCallback(EffectCallback const & callback) override;
+    void setVolume(float volume) override { if (channel) channel->setVolume(volume); }
+    void setPitch(float pitch) override { if (channel) channel->setPitch(pitch); }
+    void setPan(float pan) override { if (channel && !is3D) channel->setPan(pan); }
+    void pause() override { if (channel) channel->setPaused(true); }
+    void stop() override { if (channel) channel->stop(); stopped = true; }
+    void setEffectCallback(EffectCallback const & cb) override { callback = cb; }
 
-    bool setEmitterTransform(donut::math::affine3 const & transform) override;
+    bool setEmitterTransform(affine3 const &) override { return false; }
 
-    std::shared_ptr<AudioData const > sample;
-    bool stopped = false;
-    uint32_t key = 0;
-    IXAudio2SourceVoice * voice = nullptr;
+    float played() override
+    {
+        if (!channel || !sample || !sample->valid())
+            return -1.f;
+        bool playing = false, paused = false;
+        channel->isPlaying(&playing);
+        channel->getPaused(&paused);
+        if (!playing && !paused)
+            return -1.f;
+        unsigned int ms = 0;
+        if (channel->getPosition(&ms, FMOD_TIMEUNIT_MS) != FMOD_OK)
+            return -1.f;
+        return float(ms) * 0.001f;
+    }
+
+    void release()
+    {
+        if (channel)
+        {
+            channel->stop();
+            channel = nullptr;
+        }
+        if (sound)
+        {
+            sound->release();
+            sound = nullptr;
+        }
+    }
+
+    std::shared_ptr<AudioData const> sample;
+    FMOD::Channel * channel = nullptr;
+    FMOD::Sound * sound = nullptr;
     EffectCallback callback;
+    bool stopped = false;
+    bool is3D = false;
 };
 
-std::weak_ptr<AudioData const> Xaudio2Effect::getSample() const { return sample; }
-
-// note : because client code may be holding a locked effect pointer to a voice that stopped
-// playing, all public interface functors MUST make sure the voice not null.
-void Xaudio2Effect::setVolume(float volume) { if (voice) voice->SetVolume(volume); }
-void Xaudio2Effect::setPitch(float pitch) { if (voice) voice->SetFrequencyRatio(pitch); }
-void Xaudio2Effect::pause() { if (voice) voice->Stop(); }
-void Xaudio2Effect::stop() { pause(); (const_cast<Xaudio2Effect *>(this))->stopped = true; }
-void Xaudio2Effect::setPan(float pan) { if (sample) applyPan(pan, voice, sample->nchannels); }
-bool Xaudio2Effect::setEmitterTransform(donut::math::affine3 const & transform) { return false; }
-void Xaudio2Effect::setEffectCallback(EffectCallback const & cb) { callback = cb; }
-
-float Xaudio2Effect::played()
+struct FmodEffect3D : public FmodEffect
 {
-    if (voice && sample && sample->valid())
+    bool setEmitterTransform(affine3 const & xform) override
     {
-        XAUDIO2_VOICE_STATE xstate;
-        voice->GetState(&xstate);
-        return float(xstate.SamplesPlayed) / sample->sampleRate;
+        transform = xform;
+        return true;
     }
-    else
-        return -1.f;
-}
 
-// Xaudio2 3D effect specialization
+    void update(std::chrono::system_clock::time_point const & now, bool leftHanded)
+    {
+        using namespace std::chrono;
 
-struct Xaudio2Effect3D : public Xaudio2Effect
-{
-    virtual bool setEmitterTransform(donut::math::affine3 const & transform);
+        float dt = prevTime != system_clock::time_point() ?
+            0.001f * float(duration_cast<milliseconds>(now - prevTime).count()) : 0.f;
 
-    void update(std::chrono::system_clock::time_point const & now, bool leftHanded);
+        affine3 const & xform = transform.get();
+        float3 curP = xform.m_translation;
+        float3 V = dt * (curP - prevPosition);
 
-    X3DAUDIO_EMITTER emitter;
+        if (channel)
+        {
+            FMOD_VECTOR pos = toFmod(curP, leftHanded);
+            FMOD_VECTOR vel = toFmod(V, leftHanded);
+            channel->set3DAttributes(&pos, &vel);
+        }
+
+        prevPosition = curP;
+        prevTime = now;
+    }
+
     Lockfree<affine3> transform = affine3::identity();
     float3 prevPosition = { 0.f, 0.f, 0.f };
     std::chrono::system_clock::time_point prevTime;
 };
 
-bool Xaudio2Effect3D::setEmitterTransform(donut::math::affine3 const & xform) 
-{
-    transform = xform;
-    return true; 
-}
-
-void Xaudio2Effect3D::update(std::chrono::system_clock::time_point const & now, bool leftHanded)
-{
-    using namespace std::chrono;
-
-    float dt = (float)0.001f * duration_cast<milliseconds>(now - prevTime).count();
-
-    affine3 const & xform = transform.get();
-
-    float3 prevP = prevPosition,
-           curP = xform.m_translation,
-           V = dt * (curP - prevP);
-
-    float3 front = xform.transformVector({ 0.f, 0.f, -1.f }),
-           up = xform.transformVector({ 0.f, 1.f, 0.f });
-
-    if (leftHanded)
-    {
-        emitter.Position = X3DAUDIO_VECTOR(curP.x, curP.y, curP.z);
-        emitter.Velocity = X3DAUDIO_VECTOR(V.x, V.y, V.z);
-        emitter.OrientFront = X3DAUDIO_VECTOR(front.x, front.y, front.z);
-        emitter.OrientTop = X3DAUDIO_VECTOR(up.x, up.y, up.z);
-    }
-    else
-    {
-        emitter.Position = X3DAUDIO_VECTOR(curP.x, curP.y, -curP.z);
-        emitter.Velocity = X3DAUDIO_VECTOR(V.x, V.y, -V.z);
-        emitter.OrientFront = X3DAUDIO_VECTOR(front.x, front.y, -front.z);
-        emitter.OrientTop = X3DAUDIO_VECTOR(up.x, up.y, -up.z);
-    }
-
-    prevPosition = prevP;
-    prevTime = now;
-}
-
-//
-// Xaudio2 engine specialization
-//
-
-class Xaudio2Implementation : public Engine::Implementation
+class FmodImplementation : public Engine::Implementation
 {
 public:
 
-    virtual ~Xaudio2Implementation();
+    virtual ~FmodImplementation();
 
     static std::unique_ptr<Engine::Implementation> create(Options const & opts);
 
-    virtual std::weak_ptr<Effect> playEffect(EffectDesc const & desc);
+    std::weak_ptr<Effect> playEffect(EffectDesc const & desc) override;
+    std::weak_ptr<Effect> playMusic(std::shared_ptr<AudioData const> sample, float crossfade) override;
 
-    virtual std::weak_ptr<Effect> playMusic(std::shared_ptr<AudioData const> sample, float crossfade);
+    bool crossfadeActive() const override;
 
-    virtual bool crossfadeActive() const;
+    void setMasterVolume(float volume) override;
+    void setEffectsVolume(float volume) override;
+    void setMusicVolume(float volume) override;
 
-    virtual void setMasterVolume(float volume);
-    virtual void setEffectsVolume(float volume);
-    virtual void setMusicVolume(float volume);
+    bool startUpdateThread() override;
+    void stopUpdateThread() override;
 
-    virtual bool startUpdateThread();
-    virtual void stopUpdateThread();
-
-    virtual void setListenerTransform(affine3 const & transform);
-    virtual void setListenerCallback(Engine::ListenerCallback const & callback);
+    void setListenerTransform(affine3 const & transform) override;
+    void setListenerCallback(Engine::ListenerCallback const & callback) override;
 
 private:
 
-    Xaudio2Implementation(Options const & opts) : Engine::Implementation(opts) { }
+    FmodImplementation(Options const & opts) : Engine::Implementation(opts) { }
 
     static bool canPlaySample(std::shared_ptr<AudioData const> sample);
 
-    IXAudio2SourceVoice * allocateVoice(uint32_t key, WAVEFORMATEX const & wfx);
+    FMOD::Sound * makeSound(std::shared_ptr<AudioData const> sample, uint32_t loop, bool use3D);
 
-    std::weak_ptr<Effect> playSample(IXAudio2SubmixVoice * submix, EffectDesc const & desc);
+    std::weak_ptr<Effect> playSample(FMOD::ChannelGroup * group, EffectDesc const & desc, bool allow3D);
 
     void update();
-
-    void clearVoices();
+    void updateListener(std::chrono::system_clock::time_point const & now);
 
 private:
 
     std::thread m_updateThread;
     bool m_updateRunning = false;
 
-    IXAudio2 * m_xaudio2 = nullptr;
+    FMOD::System * m_system = nullptr;
+    FMOD::ChannelGroup * m_master = nullptr;
+    FMOD::ChannelGroup * m_effects = nullptr;
+    FMOD::ChannelGroup * m_music = nullptr;
 
-    // mastering & submix voices
-    IXAudio2MasteringVoice * m_master = nullptr;
-    uint32_t m_masterMask = 0,     // mastering voice mask
-             m_masterChannels = 0, // number of master channels on hardware renderer
-             m_masterRate = 0;     // effective mastering rate from hardware renderer
-
-    IXAudio2SubmixVoice * m_effects = nullptr,
-                        * m_music   = nullptr;
-
-    // source voices interface
-    std::mutex m_voicePoolMutex;
-
-    std::unordered_multimap<uint32_t, IXAudio2SourceVoice *> m_voicePool; // see makeKey() for hashing details
-
+    std::mutex m_mutex;
     std::list<std::shared_ptr<Effect>> m_activeVoices;
 
-    // music soundtrack
-    std::weak_ptr<Effect> m_currentSong,
-                          m_nextSong;
+    std::weak_ptr<Effect> m_currentSong, m_nextSong;
+    std::chrono::system_clock::time_point m_crossfadeStart, m_crossfadeEnd;
 
-    std::chrono::system_clock::time_point m_crossfadeStart,
-                                          m_crossfadeEnd;
-    // 3D audio
-    X3DAUDIO_HANDLE m_X3Daudio;
-
-    //X3DAUDIO_DSP_SETTINGS m_dsp;
-
-    struct Listener
-    {
-        void update(std::chrono::system_clock::time_point const & now, bool leftHanded);
-
-        X3DAUDIO_LISTENER listen;
-
-        Lockfree<affine3> transform = affine3::identity();
-        float3 prevPosition = { 0.f, 0.f, 0.f };
-        std::chrono::system_clock::time_point prevTime;
-    } m_listener;
-
+    Lockfree<affine3> m_listenerTransform = affine3::identity();
+    float3 m_listenerPrevPosition = { 0.f, 0.f, 0.f };
+    std::chrono::system_clock::time_point m_listenerPrevTime;
     Engine::ListenerCallback m_listenerCB;
-
-private:
-
-    struct EngineCallback : public IXAudio2EngineCallback
-    {
-        EngineCallback() noexcept(false) {}
-        virtual ~EngineCallback() {}
-
-        STDMETHOD_(void, OnProcessingPassStart) () override {}
-        STDMETHOD_(void, OnProcessingPassEnd)() override {}
-        STDMETHOD_(void, OnCriticalError) (THIS_ HRESULT error)
-        {
-            log::fatal("AudioEngine : critical error %08x", error);
-        }
-    } m_callback;
 };
 
-Xaudio2Implementation::~Xaudio2Implementation()
+FmodImplementation::~FmodImplementation()
 {
     stopUpdateThread();
 
-    clearVoices();
+    {
+        std::lock_guard<std::mutex> guard(m_mutex);
+        for (auto & it : m_activeVoices)
+            if (auto effect = std::dynamic_pointer_cast<FmodEffect>(it))
+                effect->release();
+        m_activeVoices.clear();
+    }
 
     if (m_effects)
-        m_effects->DestroyVoice();
+        m_effects->release();
     if (m_music)
-        m_music->DestroyVoice();
-    if (m_master)
-        m_master->DestroyVoice();
-    if (m_xaudio2)
-        m_xaudio2->Release();
-}
-
-void Xaudio2Implementation::clearVoices()
-{
-    bool updateRunning = m_updateRunning;
-
-    stopUpdateThread();
-
-    m_voicePoolMutex.lock();
-    for (auto it : m_activeVoices)
+        m_music->release();
+    if (m_system)
     {
-        auto effect = std::dynamic_pointer_cast<Xaudio2Effect>(it);
-        effect->voice->Stop();
-        effect->voice->DestroyVoice();
+        m_system->close();
+        m_system->release();
     }
-    m_activeVoices.clear();
-    for (auto it : m_voicePool)
-    {
-        it.second->DestroyVoice();
-    }
-    m_voicePool.clear();
-    m_voicePoolMutex.unlock();
-
-    if (updateRunning)
-        startUpdateThread();
 }
 
-void Xaudio2Implementation::setMasterVolume(float volume)
-{
-    HRESULT hr;
-    if (!m_master || FAILED(hr = m_master->SetVolume(volume)))
-        log::warning("AudioEngine : cannot set master volume");
-}
-
-void Xaudio2Implementation::setEffectsVolume(float volume)
-{
-    HRESULT hr;
-    if (!m_effects || FAILED(hr = m_effects->SetVolume(volume)))
-        log::warning("AudioEngine : cannot set effects volume");
-}
-
-void Xaudio2Implementation::setMusicVolume(float volume)
-{
-    HRESULT hr;
-    if (!m_music || FAILED(hr = m_music->SetVolume(volume)))
-        log::warning("AudioEngine : cannot set music volume");
-}
-
-bool Xaudio2Implementation::canPlaySample(std::shared_ptr<AudioData const> sample)
+bool FmodImplementation::canPlaySample(std::shared_ptr<AudioData const> sample)
 {
     if (!sample)
     {
@@ -500,128 +303,104 @@ bool Xaudio2Implementation::canPlaySample(std::shared_ptr<AudioData const> sampl
     return true;
 }
 
-IXAudio2SourceVoice * Xaudio2Implementation::allocateVoice(uint32_t key, WAVEFORMATEX const & wfx)
+FMOD::Sound * FmodImplementation::makeSound(std::shared_ptr<AudioData const> sample, uint32_t loop, bool use3D)
 {
-    assert(m_voicePoolMutex.try_lock()==false); // make sure we can maniuplate the voice pool safely
+    FMOD_CREATESOUNDEXINFO exinfo = {};
+    exinfo.cbsize = sizeof(FMOD_CREATESOUNDEXINFO);
+    exinfo.length = sample->samplesSize;
+    exinfo.numchannels = int(sample->nchannels);
+    exinfo.defaultfrequency = int(sample->sampleRate);
+    exinfo.format = soundFormat(sample->bitsPerSample);
 
-    if (m_activeVoices.size() >= m_options.maxVoices)
-    {
-        log::warning("AudioEngine : cannot allocate voice ; max pool size reached");
+    int loopCount = loop >= Engine::infinite_loop ? -1 : (loop <= 1 ? 0 : int(loop));
+
+    FMOD_MODE mode = FMOD_OPENMEMORY | FMOD_OPENRAW;
+    mode |= loopCount == 0 ? FMOD_LOOP_OFF : FMOD_LOOP_NORMAL;
+    mode |= use3D ? FMOD_3D : FMOD_2D;
+
+    FMOD::Sound * sound = nullptr;
+    if (!fmodOk(m_system->createSound(reinterpret_cast<char const *>(sample->samples), mode, &exinfo, &sound), "createSound"))
         return nullptr;
-    }
 
-    // find a compatible voice in the pool
-    IXAudio2SourceVoice * voice = nullptr;
-    if (key != 0)
-    {
-        auto it = m_voicePool.find(key);
-        if (it != m_voicePool.end())
-        {
-            voice = it->second;
-            m_voicePool.erase(it);
-        }
-        else
-        {
-            HRESULT hr;
-            if (FAILED(hr = m_xaudio2->CreateSourceVoice(&voice, &wfx, 0, 4.0f))) {
-                log::warning("AudioEngine : Xaudio2 failed to create source voice (%08x)", hr);
-                return nullptr;
-            }
-        }
-    }
-    return voice;
+    sound->setLoopCount(loopCount);
+    return sound;
 }
 
-std::weak_ptr<Effect> Xaudio2Implementation::playSample(IXAudio2SubmixVoice * submix, EffectDesc const & desc)
+std::weak_ptr<Effect> FmodImplementation::playSample(FMOD::ChannelGroup * group, EffectDesc const & desc, bool allow3D)
 {
     std::weak_ptr<Effect> result;
 
     if (!canPlaySample(desc.sample))
         return result;
 
-    uint32_t key = makeKey(desc.sample);
+    std::lock_guard<std::mutex> guard(m_mutex);
 
-    WAVEFORMATEX wfx;
-    getFormatEX(desc.sample, &wfx);
-
-    std::lock_guard<std::mutex> guard(m_voicePoolMutex);
-
-    if (IXAudio2SourceVoice * voice = allocateVoice(key, wfx))
+    if (m_activeVoices.size() >= m_options.maxVoices)
     {
-        HRESULT hr;
-        if (FAILED(hr = voice->SetSourceSampleRate(desc.sample->sampleRate)))
-        {
-#ifdef _DEBUG
-            // manuelk : not sure why sometimes Xaudio2 returns XAUDIO2_E_INVALID_CALL here
-            // when queuing many effects too quickly - setting to fail silently in release mode
-            log::warning("AudioEngine : failed to set sample rate for audio sample (%08x)", hr);
-#endif
-            return result;
-        }
-
-        if (!setOutputVoice(submix, voice))
-            return result;
-
-        XAUDIO2_BUFFER buffer = { 0 };
-        buffer.pAudioData = (BYTE const *)desc.sample->samples;
-        buffer.Flags = XAUDIO2_END_OF_STREAM;
-        buffer.AudioBytes = desc.sample->samplesSize;
-        buffer.LoopCount = desc.loop == 1 ? XAUDIO2_NO_LOOP_REGION : std::min(desc.loop, (uint32_t)XAUDIO2_LOOP_INFINITE);
-
-        if (voice->SubmitSourceBuffer(&buffer) != S_OK) {
-            log::warning("AudioEngine : error SubmitSourceBuffer");
-            return result;
-        }
-
-        if (desc.volume!=1.f)
-            voice->SetVolume(desc.volume);
-        if (desc.pitch!=1.f)
-            voice->SetFrequencyRatio(desc.pitch);
-        if (desc.pan != 0.f)
-            applyPan(desc.pan, voice, desc.sample->nchannels);
-
-        if (FAILED(hr = voice->Start(0)))
-        {
-            log::warning("Error starting voice for audio sample");
-            return result;
-        }
-
-        std::shared_ptr<Xaudio2Effect> effect;
-
-        if (!m_options.use3D || !desc.transform)
-            effect = std::make_shared<Xaudio2Effect>();
-        else
-        {
-            auto effect3D = std::make_shared<Xaudio2Effect3D>();
-            memset(&effect3D->emitter, 0, sizeof(X3DAUDIO_EMITTER));
-            effect3D->emitter.pCone = nullptr;
-            effect3D->emitter.ChannelCount = desc.sample->nchannels;
-            effect3D->emitter.ChannelRadius = 1.f;
-            effect3D->emitter.CurveDistanceScaler = 1.f;
-            effect3D->emitter.DopplerScaler = 1.f;
-            effect3D->transform = *desc.transform ;
-            effect3D->prevPosition = desc.transform->m_translation;
-            effect3D->prevTime = std::chrono::system_clock::now();
-            effect = effect3D;
-        }
-        effect->sample = desc.sample;
-        effect->key = key;
-        effect->voice = voice;
-        effect->callback = desc.updateCB;
-
-        m_activeVoices.emplace_back(effect);
-
-        result = effect;
+        log::warning("AudioEngine : cannot allocate voice ; max pool size reached");
+        return result;
     }
+
+    bool use3D = allow3D && m_options.use3D && desc.transform;
+
+    FMOD::Sound * sound = makeSound(desc.sample, desc.loop, use3D);
+    if (!sound)
+        return result;
+
+    FMOD::Channel * channel = nullptr;
+    if (!fmodOk(m_system->playSound(sound, group, true, &channel), "playSound"))
+    {
+        sound->release();
+        return result;
+    }
+
+    std::shared_ptr<FmodEffect> effect;
+    if (use3D)
+    {
+        auto effect3D = std::make_shared<FmodEffect3D>();
+        effect3D->transform = *desc.transform;
+        effect3D->prevPosition = desc.transform->m_translation;
+        effect3D->prevTime = std::chrono::system_clock::now();
+        effect3D->is3D = true;
+        effect = effect3D;
+    }
+    else
+    {
+        effect = std::make_shared<FmodEffect>();
+    }
+
+    effect->sample = desc.sample;
+    effect->channel = channel;
+    effect->sound = sound;
+    effect->callback = desc.updateCB;
+
+    if (desc.volume != 1.f)
+        channel->setVolume(desc.volume);
+    if (desc.pitch != 1.f)
+        channel->setPitch(desc.pitch);
+    if (!use3D && desc.pan != 0.f)
+        channel->setPan(desc.pan);
+
+    if (use3D)
+    {
+        FMOD_VECTOR pos = toFmod(desc.transform->m_translation, m_options.leftHanded);
+        FMOD_VECTOR vel = { 0.f, 0.f, 0.f };
+        channel->set3DAttributes(&pos, &vel);
+    }
+
+    channel->setPaused(false);
+
+    m_activeVoices.emplace_back(effect);
+    result = effect;
     return result;
 }
 
-std::weak_ptr<Effect> Xaudio2Implementation::playEffect(EffectDesc const & desc)
+std::weak_ptr<Effect> FmodImplementation::playEffect(EffectDesc const & desc)
 {
-    return playSample(m_effects, desc);
+    return playSample(m_effects, desc, true);
 }
 
-std::weak_ptr<Effect> Xaudio2Implementation::playMusic(std::shared_ptr<AudioData const> sample, float crossfade)
+std::weak_ptr<Effect> FmodImplementation::playMusic(std::shared_ptr<AudioData const> sample, float crossfade)
 {
     std::weak_ptr<Effect> result;
 
@@ -637,133 +416,131 @@ std::weak_ptr<Effect> Xaudio2Implementation::playMusic(std::shared_ptr<AudioData
     {
         using namespace std::chrono;
         m_crossfadeStart = system_clock::now();
-        m_crossfadeEnd = m_crossfadeStart + milliseconds(uint32_t(crossfade*1000.f));
+        m_crossfadeEnd = m_crossfadeStart + milliseconds(uint32_t(crossfade * 1000.f));
 
         if (auto nextsong = m_nextSong.lock())
         {
-            // we are already in the middle of a crossfade
             cursong->stop();
             m_currentSong = m_nextSong;
         }
-        result = m_nextSong = playSample(m_music, desc);
+        result = m_nextSong = playSample(m_music, desc, false);
     }
     else
-        result = m_currentSong = playSample(m_music, desc);
+    {
+        result = m_currentSong = playSample(m_music, desc, false);
+    }
     return result;
 }
 
-bool Xaudio2Implementation::crossfadeActive() const
+bool FmodImplementation::crossfadeActive() const
 {
     return m_currentSong.expired() == false && m_nextSong.expired() == false;
 }
 
-void Xaudio2Implementation::update()
+void FmodImplementation::setMasterVolume(float volume)
+{
+    if (m_master)
+        m_master->setVolume(volume);
+}
+
+void FmodImplementation::setEffectsVolume(float volume)
+{
+    if (m_effects)
+        m_effects->setVolume(volume);
+}
+
+void FmodImplementation::setMusicVolume(float volume)
+{
+    if (m_music)
+        m_music->setVolume(volume);
+}
+
+void FmodImplementation::setListenerTransform(affine3 const & transform)
+{
+    m_listenerTransform = transform;
+}
+
+void FmodImplementation::setListenerCallback(Engine::ListenerCallback const & callback)
+{
+    m_listenerCB = callback;
+}
+
+void FmodImplementation::updateListener(std::chrono::system_clock::time_point const & now)
+{
+    using namespace std::chrono;
+
+    float dt = m_listenerPrevTime != system_clock::time_point() ?
+        0.001f * float(duration_cast<milliseconds>(now - m_listenerPrevTime).count()) : 0.f;
+
+    affine3 inv = inverse(m_listenerTransform.get());
+    float3 curP = inv.m_translation;
+    float3 V = dt * (curP - m_listenerPrevPosition);
+    float3 front = inv.transformVector({ 0.f, 0.f, -1.f });
+    float3 up = inv.transformVector({ 0.f, 1.f, 0.f });
+
+    FMOD_VECTOR pos = toFmod(curP, m_options.leftHanded);
+    FMOD_VECTOR vel = toFmod(V, m_options.leftHanded);
+    FMOD_VECTOR fwd = toFmod(front, m_options.leftHanded);
+    FMOD_VECTOR top = toFmod(up, m_options.leftHanded);
+    m_system->set3DListenerAttributes(0, &pos, &vel, &fwd, &top);
+
+    m_listenerPrevPosition = curP;
+    m_listenerPrevTime = now;
+}
+
+void FmodImplementation::update()
 {
     using namespace std::chrono;
 
     while (m_updateRunning)
     {
-        // stop inactive voices and move them back to available voice pool
-        m_voicePoolMutex.lock();
+        m_system->update();
 
         system_clock::time_point now = system_clock::now();
 
-        // 3D listener setup (optional)
-        DWORD calcFlags = X3DAUDIO_CALCULATE_MATRIX | X3DAUDIO_CALCULATE_DOPPLER;
-        FLOAT32 matrix[XAUDIO2_MAX_AUDIO_CHANNELS * 8] = {};
-        FLOAT32 delays[XAUDIO2_MAX_AUDIO_CHANNELS] = {};
-        X3DAUDIO_DSP_SETTINGS dsp;
         if (m_options.use3D)
         {
-            // if client application registered a callback, invoke before update
             if (m_listenerCB)
                 m_listenerCB();
-            m_listener.update(now, m_options.leftHanded);
-            memset(&dsp, 0, sizeof(X3DAUDIO_DSP_SETTINGS));
-            dsp.pMatrixCoefficients = matrix;
-            dsp.pDelayTimes = delays;
-            dsp.DstChannelCount = 2; // submix voices are all stereo only !
+            updateListener(now);
         }
+
+        m_mutex.lock();
 
         for (auto it = m_activeVoices.begin(); it != m_activeVoices.end(); )
         {
-            std::shared_ptr<Xaudio2Effect> effect = std::dynamic_pointer_cast<Xaudio2Effect>(*it);
-            if (effect)
+            auto effect = std::dynamic_pointer_cast<FmodEffect>(*it);
+            if (!effect)
             {
-                XAUDIO2_VOICE_STATE xstate;
-                effect->voice->GetState(&xstate);
+                ++it;
+                continue;
+            }
 
-                // check if the voice is still playing something
-                if (xstate.SamplesPlayed == 0 || effect->stopped == true)
-                {
-                    uint32_t key = effect->key;
-                    IXAudio2SourceVoice * voice = effect->voice;
-                    effect->voice = nullptr; // prevent client code from accessing this voice asynchronously
+            bool finished = effect->stopped;
+            if (!finished && effect->channel)
+            {
+                bool playing = false, paused = false;
+                effect->channel->isPlaying(&playing);
+                effect->channel->getPaused(&paused);
+                finished = !playing && !paused;
+            }
 
-                    voice->Stop(0);
-                    voice->FlushSourceBuffers();
-
-                    // if we haven't reached the maximum number of voices, place the this one
-                    // back in the pool for re-use, otherwise destroy it & trim the pool
-                    if (m_activeVoices.size() + m_voicePool.size() < m_options.maxVoices)
-                    {
-                        std::unordered_map<uint32_t, IXAudio2SourceVoice *>::value_type v(key, voice);
-                        m_voicePool.emplace(v);
-                    }
-                    else
-                    {   // we have reached the maximum number of voices in the pool
-                        if (m_voicePool.empty())
-                            // all voices are active, there is no space left : destroy this one
-                            voice->DestroyVoice();
-                        else
-                        {
-                            // in order to avoid the voice pool being filled with key that don't match
-                            // any samples, replace one of them with this one, in the hope this one
-                            // will be more re-usable in case the older one had an uncommon key
-                            auto oldvoice = m_voicePool.begin();
-                            oldvoice->second->DestroyVoice();
-                            m_voicePool.erase(oldvoice);
-                            std::unordered_map<uint32_t, IXAudio2SourceVoice *>::value_type v(key, voice);
-                            m_voicePool.emplace(v);
-                        }
-                    }
-                    // remove the voice from the active list
-                    it = m_activeVoices.erase(it);
-                }
-                else
-                {
-                    if (effect->callback)
-                        effect->callback(*effect);
-
-                    // if the voice is still active & is a 3D emitter, compute volume mix
-                    if (m_options.use3D)
-                        if (auto effect3D = std::dynamic_pointer_cast<Xaudio2Effect3D>(effect))
-                        {
-                            effect3D->update(now, m_options.leftHanded);
-
-                            memset(matrix, 0, sizeof(matrix));
-                            dsp.SrcChannelCount = effect3D->sample->nchannels;
-                            X3DAudioCalculate(m_X3Daudio, &m_listener.listen, &effect3D->emitter, calcFlags, &dsp);
-
-                            effect3D->voice->SetFrequencyRatio(dsp.DopplerFactor);
-
-                            HRESULT hr;
-                            if (FAILED(hr=effect3D->voice->SetOutputMatrix(m_effects, effect3D->sample->nchannels, 2, matrix)))
-                            {
-                                log::warning("AudioEngine : failed to apply output matrix to effect");
-                            }
-                        }
-                    ++it;
-                }
+            if (finished)
+            {
+                effect->release();
+                it = m_activeVoices.erase(it);
             }
             else
             {
-                log::warning("AudioEngine : update thread encountered null effect");
+                if (effect->callback)
+                    effect->callback(*effect);
+                if (m_options.use3D)
+                    if (auto effect3D = std::dynamic_pointer_cast<FmodEffect3D>(effect))
+                        effect3D->update(now, m_options.leftHanded);
                 ++it;
             }
         }
 
-        // manage music crossfade between songs if necessary
         if (auto nextsong = m_nextSong.lock())
         {
             duration<float, std::milli> elapsed = now - m_crossfadeStart,
@@ -781,18 +558,20 @@ void Xaudio2Implementation::update()
                     m_nextSong.reset();
                 }
                 else
+                {
                     cursong->setVolume(1.f - fade);
+                }
             }
         }
-        m_voicePoolMutex.unlock();
 
-        // sleep until next update tick
-        auto wakeup = now + std::chrono::milliseconds(1000 / std::max(uint32_t(1), m_options.updateRate));
+        m_mutex.unlock();
+
+        auto wakeup = now + milliseconds(1000 / std::max(uint32_t(1), m_options.updateRate));
         std::this_thread::sleep_until(wakeup);
     }
 }
 
-bool Xaudio2Implementation::startUpdateThread()
+bool FmodImplementation::startUpdateThread()
 {
     if (m_updateThread.joinable())
     {
@@ -800,156 +579,65 @@ bool Xaudio2Implementation::startUpdateThread()
         return false;
     }
     m_updateRunning = true;
-    m_updateThread = std::thread(&Xaudio2Implementation::update, this);
+    m_updateThread = std::thread(&FmodImplementation::update, this);
     return true;
 }
 
-void Xaudio2Implementation::stopUpdateThread()
+void FmodImplementation::stopUpdateThread()
 {
     m_updateRunning = false;
     if (m_updateThread.joinable())
         m_updateThread.join();
 }
 
-std::unique_ptr<Engine::Implementation> Xaudio2Implementation::create(Options const & opts)
+std::unique_ptr<Engine::Implementation> FmodImplementation::create(Options const & opts)
 {
-    HRESULT hr;
-    if (FAILED(hr = CoInitializeEx(NULL, COINIT_MULTITHREADED)))
-    {
-        log::warning("AudioEngine : cannot initialize multi-threaded mode");
+    std::unique_ptr<FmodImplementation> result(new FmodImplementation(opts));
+
+    if (!fmodOk(FMOD::System_Create(&result->m_system), "System_Create"))
         return nullptr;
-    }
 
-    std::unique_ptr<Xaudio2Implementation> result(std::move(new Xaudio2Implementation(opts)));
-
-    // interface
-    if (FAILED(hr = XAudio2Create(&result->m_xaudio2, 0)))
-    {
-        log::warning("AudioEngine : cannot initialize XAudio2 interface");
+    if (!fmodOk(result->m_system->init(int(opts.maxVoices), FMOD_INIT_NORMAL, nullptr), "init"))
         return nullptr;
-    }
 
-    if (FAILED(hr = result->m_xaudio2->RegisterForCallbacks(&result->m_callback)))
-    {
-        log::warning("AudioEngine : failed to register XAudio2 callback");
+    result->m_system->setSoftwareFormat(int(opts.masteringRate), FMOD_SPEAKERMODE_STEREO, 0);
+
+    if (!fmodOk(result->m_system->getMasterChannelGroup(&result->m_master), "getMasterChannelGroup"))
         return nullptr;
-    }
-
-    // mastering voice
-    if (FAILED(hr = result->m_xaudio2->CreateMasteringVoice(&result->m_master, 2, opts.masteringRate)))
-    {
-        log::warning("AudioEngine : cannot initialize mastering mixer");
+    if (!fmodOk(result->m_system->createChannelGroup("effects", &result->m_effects), "createChannelGroup effects"))
         return nullptr;
-    }
-
-    DWORD masterMask;
-    if (FAILED(hr = result->m_master->GetChannelMask(&masterMask)))
-    {
-        log::warning("AudioEngine : error retrivieving mastering voice mask");
+    if (!fmodOk(result->m_system->createChannelGroup("music", &result->m_music), "createChannelGroup music"))
         return nullptr;
-    }
-    result->m_masterMask = masterMask;
 
-    XAUDIO2_VOICE_DETAILS details;
-    result->m_master->GetVoiceDetails(&details);
-    result->m_masterChannels = details.InputChannels;
-    result->m_masterRate = details.InputSampleRate;
+    result->m_master->addGroup(result->m_effects);
+    result->m_master->addGroup(result->m_music);
 
-    log::info("AudioEngine master voice : %d channels %d kHz 0x%x", details.InputChannels, details.InputSampleRate, masterMask);
+    result->m_master->setVolume(opts.masterVolume);
+    result->m_effects->setVolume(opts.effectsVolume);
+    result->m_music->setVolume(opts.musicVolume);
 
-    result->m_master->SetVolume(opts.masterVolume);
-
-    // submix voices
-    if (FAILED(hr = result->m_xaudio2->CreateSubmixVoice(&result->m_music, 2, opts.masteringRate)))
-    {
-        log::warning("AudioEngine : cannot initialize music mixer");
-        return nullptr;
-    }
-
-    result->m_music->SetVolume(opts.musicVolume);
-
-    if (FAILED(hr = result->m_xaudio2->CreateSubmixVoice(&result->m_effects, 2, opts.masteringRate)))
-    {
-        log::warning("AudioEngine : cannot initialize effects mixer");
-        return nullptr;
-    }
-    result->m_effects->SetVolume(opts.effectsVolume);
-
-    // 3D sound
-    memset(result->m_X3Daudio, 0, X3DAUDIO_HANDLE_BYTESIZE);
     if (opts.use3D)
     {
-        if (FAILED(hr = X3DAudioInitialize(masterMask, X3DAUDIO_SPEED_OF_SOUND, result->m_X3Daudio)))
-        {
-            log::warning("AudioEngine : cannot initialize 3D audio");
-            return nullptr;
-        }
+        result->m_system->set3DSettings(1.f, 1.f, 1.f);
+        result->m_system->set3DNumListeners(1);
         result->setListenerTransform(affine3::identity());
-        result->m_listener.listen.pCone = nullptr;
     }
+
+    log::info("AudioEngine : FMOD initialized (%d voices, %d Hz)", opts.maxVoices, opts.masteringRate);
 
     result->startUpdateThread();
 
     return result;
 }
 
-
-void Xaudio2Implementation::setListenerTransform(affine3 const & transform)
-{
-    m_listener.transform = transform;
-}
-
-void Xaudio2Implementation::setListenerCallback(Engine::ListenerCallback const & callback)
-{
-    m_listenerCB = callback;
-}
-
-void Xaudio2Implementation::Listener::update(std::chrono::system_clock::time_point const & now, bool leftHanded)
-{
-    using namespace std::chrono;
-
-    float dt = prevTime != system_clock::time_point() ?
-        (float)0.001f * duration_cast<milliseconds>(now - prevTime).count() : 0.f;
-
-    affine3 inv = inverse(transform.get());
-
-    float3 prevP = prevPosition,
-           curP = inv.m_translation,
-           V = dt * (curP - prevP);
-
-    float3 front = inv.transformVector({ 0.f, 0.f, -1.f }),
-           up = inv.transformVector({ 0.f, 1.f, 0.f });
-
-    if (leftHanded)
-    {
-        listen.Position    = X3DAUDIO_VECTOR(curP.x, curP.y, curP.z);
-        listen.Velocity    = X3DAUDIO_VECTOR(V.x, V.y, V.z);
-        listen.OrientFront = X3DAUDIO_VECTOR(front.x, front.y, front.z);
-        listen.OrientTop   = X3DAUDIO_VECTOR(up.x, up.y, up.z);
-    }
-    else
-    {
-        listen.Position    = X3DAUDIO_VECTOR(curP.x, curP.y, -curP.z);
-        listen.Velocity    = X3DAUDIO_VECTOR(V.x, V.y, -V.z);
-        listen.OrientFront = X3DAUDIO_VECTOR(front.x, front.y, -front.z);
-        listen.OrientTop   = X3DAUDIO_VECTOR(up.x, up.y, -up.z);
-    }
-    prevPosition = curP;
-    prevTime = now;
-}
-
 #endif
-
-//
-// Engine PIMPL
-//
 
 Engine::Engine(Options opts)
 {
-#ifdef WIN32
-    m_implementation = Xaudio2Implementation::create(opts);
+#ifdef DONUT_WITH_AUDIO
+    m_implementation = FmodImplementation::create(opts);
 #else
-    log::warning("Audio not supported on this platform");
+    log::warning("AudioEngine : audio support not enabled (DONUT_WITH_AUDIO=OFF)");
 #endif
 }
 
@@ -978,7 +666,6 @@ bool Engine::crossfadeActive() const
         return m_implementation->crossfadeActive();
     return false;
 }
-
 
 void Engine::setMasterVolume(float volume)
 {

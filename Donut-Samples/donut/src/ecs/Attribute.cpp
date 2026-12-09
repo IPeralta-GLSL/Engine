@@ -161,6 +161,32 @@ namespace donut::ecs
             attribute.restitution = donut::json::Read<float>(in["restitution"], attribute.restitution);
             return attribute;
         }
+
+        void SerializeAudio(const AudioAttribute& attribute, Json::Value& out)
+        {
+            donut::json::Write<std::string>(out["path"], attribute.path);
+            donut::json::Write<float>(out["volume"], attribute.volume);
+            donut::json::Write<float>(out["pitch"], attribute.pitch);
+            donut::json::Write<float>(out["pan"], attribute.pan);
+            donut::json::Write<bool>(out["loop"], attribute.loop);
+            donut::json::Write<bool>(out["positional"], attribute.positional);
+            donut::json::Write<bool>(out["autoplay"], attribute.autoplay);
+            donut::json::Write<bool>(out["music"], attribute.music);
+        }
+
+        AudioAttribute DeserializeAudio(const Json::Value& in)
+        {
+            AudioAttribute attribute;
+            attribute.path = donut::json::Read<std::string>(in["path"], attribute.path);
+            attribute.volume = donut::json::Read<float>(in["volume"], attribute.volume);
+            attribute.pitch = donut::json::Read<float>(in["pitch"], attribute.pitch);
+            attribute.pan = donut::json::Read<float>(in["pan"], attribute.pan);
+            attribute.loop = donut::json::Read<bool>(in["loop"], attribute.loop);
+            attribute.positional = donut::json::Read<bool>(in["positional"], attribute.positional);
+            attribute.autoplay = donut::json::Read<bool>(in["autoplay"], attribute.autoplay);
+            attribute.music = donut::json::Read<bool>(in["music"], attribute.music);
+            return attribute;
+        }
     }
 
     AttributeRegistry& AttributeRegistry::Get()
@@ -277,5 +303,6 @@ namespace donut::ecs
         registry.RegisterAttribute<ScriptAttribute>("Script", SerializeScript, DeserializeScript);
         registry.RegisterAttribute<PrimitiveAttribute>("Primitive", SerializePrimitive, DeserializePrimitive);
         registry.RegisterAttribute<JoltPhysicsAttribute>("Jolt Physics", SerializeJoltPhysics, DeserializeJoltPhysics);
+        registry.RegisterAttribute<AudioAttribute>("Audio", SerializeAudio, DeserializeAudio);
     }
 }

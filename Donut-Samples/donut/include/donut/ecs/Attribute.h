@@ -81,6 +81,18 @@ namespace donut::ecs
         std::string path;
     };
 
+    struct AudioAttribute
+    {
+        std::string path;
+        float volume = 1.f;
+        float pitch = 1.f;
+        float pan = 0.f;
+        bool loop = false;
+        bool positional = false;
+        bool autoplay = false;
+        bool music = false;
+    };
+
     
     
     class AttributeRegistry
