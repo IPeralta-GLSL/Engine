@@ -4,7 +4,9 @@
 #include <donut/core/json.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace donut::engine
@@ -70,11 +72,18 @@ namespace donut::engine
         return nullptr;
     }
 
-    inline MatEval EvalPin(const MaterialGraph& g, int nodeId, int pin, int depth = 0)
+    inline MatEval EvalPin(const MaterialGraph& g, int nodeId, int pin, int depth = 0, std::unordered_map<uint64_t, MatEval>* memo = nullptr)
     {
         MatEval r;
         if (depth > 32)
             return r;
+        const uint64_t key = uint64_t(uint32_t(nodeId)) * 256 + uint64_t(pin);
+        if (memo)
+        {
+            auto it = memo->find(key);
+            if (it != memo->end())
+                return it->second;
+        }
         const MatNode* n = FindNode(g, nodeId);
         if (!n)
             return r;
@@ -82,7 +91,7 @@ namespace donut::engine
         {
             for (const auto& l : g.links)
                 if (l.toNode == nodeId && l.toPin == inPin)
-                    return EvalPin(g, l.fromNode, l.fromPin, depth + 1);
+                    return EvalPin(g, l.fromNode, l.fromPin, depth + 1, memo);
             MatEval d;
             d.scalar = 0.f;
             d.color = dm::float4(0.f, 0.f, 0.f, 1.f);
@@ -145,6 +154,8 @@ namespace donut::engine
         default:
             break;
         }
+        if (memo)
+            (*memo)[key] = r;
         return r;
     }
 
@@ -160,6 +171,7 @@ namespace donut::engine
     inline MatPBR EvaluatePBR(const MaterialGraph& g)
     {
         MatPBR p;
+        std::unordered_map<uint64_t, MatEval> memo;
         p.baseColor.color = dm::float4(1.f);
         for (const auto& n : g.nodes)
         {
@@ -173,7 +185,7 @@ namespace donut::engine
             {
                 if (l.toNode != n.id)
                     continue;
-                const MatEval e = EvalPin(g, l.fromNode, l.fromPin);
+                const MatEval e = EvalPin(g, l.fromNode, l.fromPin, 0, &memo);
                 if (l.toPin == 0) p.baseColor = e;
                 else if (l.toPin == 1) p.roughness = e.scalar;
                 else if (l.toPin == 2) p.metalness = e.scalar;

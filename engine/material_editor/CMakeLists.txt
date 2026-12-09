@@ -1,18 +1,21 @@
 find_package(OpenGL REQUIRED)
 
 set(imgui_dir ${CMAKE_CURRENT_SOURCE_DIR}/../../Donut-Samples/donut/thirdparty/imgui)
-set(inf_dir ${CMAKE_CURRENT_SOURCE_DIR}/../../Donut-Samples/donut/thirdparty/ImNodeFlow)
+set(ne_dir ${CMAKE_CURRENT_SOURCE_DIR}/../../Donut-Samples/donut/thirdparty/imgui-node-editor)
 
 add_executable(material_editor
     main.cpp
-    ${inf_dir}/src/ImNodeFlow.cpp
+    ${ne_dir}/imgui_node_editor.cpp
+    ${ne_dir}/imgui_node_editor_api.cpp
+    ${ne_dir}/imgui_canvas.cpp
+    ${ne_dir}/crude_json.cpp
     ${imgui_dir}/backends/imgui_impl_glfw.cpp
     ${imgui_dir}/backends/imgui_impl_opengl3.cpp)
 
 target_include_directories(material_editor PRIVATE
     ${imgui_dir}
     ${imgui_dir}/backends
-    ${inf_dir}/include
+    ${ne_dir}
     ${CMAKE_CURRENT_SOURCE_DIR}/../../Donut-Samples/donut/thirdparty/stb
     ${CMAKE_CURRENT_SOURCE_DIR}/../../Donut-Samples/donut/include)
 
